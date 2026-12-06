@@ -31,6 +31,7 @@ jobs:
     env:
       FORK_BRANCH: feat/window-plugins-and-bots
       UPSTREAM_URL: https://github.com/pingdotgg/t3code.git
+      GH_REPO: ${{ github.repository }}
       T3CODE_DESKTOP_UPDATE_REPOSITORY: ${{ github.repository }}
       T3CODE_TELEMETRY_CHANNEL: dev
     steps:
@@ -232,7 +233,7 @@ jobs:
           else
             gh release create "$TAG" "${assets[@]}" \
               --target "$FORK_BRANCH" \
-              --title "T3 Code v${VERSION} (Fork)" \
-              --notes "Synced with upstream ${TAG} and built with live window plugins, reusable bots, and bot reasoning defaults." \
+              --title "B3 Code v${VERSION}" \
+              --notes "B3 Code (T3 Code with live window plugins and reusable bots), synced with upstream ${TAG}." \
               --latest
           fi

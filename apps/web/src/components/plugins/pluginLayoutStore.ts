@@ -535,11 +535,10 @@ export const sidebarPluginsCatalogsAtom = Atom.make((get) => {
     const environmentLabel = labels.get(environmentId) ?? environmentId;
     const machineKind = machines.get(environmentId) ?? "server";
     for (const plugin of snapshot.plugins) {
-      if (plugin.manifest.enabled && plugin.manifest.placement === "sidebar") {
-        entries.push({ environmentId, environmentLabel, machineKind, plugin });
-      }
+      entries.push({ environmentId, environmentLabel, machineKind, plugin });
     }
   }
+  entries.sort((a, b) => Number(b.plugin.manifest.enabled) - Number(a.plugin.manifest.enabled));
   return {
     entries,
     multiEnvironment: capableIds.length > 1,

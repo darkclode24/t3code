@@ -1,4 +1,11 @@
-import type { BotColor, BotIcon, EnvironmentId, ProjectId } from "@t3tools/contracts";
+import type {
+  BotColor,
+  BotIcon,
+  BotId,
+  EnvironmentId,
+  ProjectId,
+  ThreadId,
+} from "@t3tools/contracts";
 import { msg } from "gt-react";
 import {
   BookOpenIcon,
@@ -139,4 +146,29 @@ export function resolveBotLaunchProjectId(options: {
   return options.projects.find(
     (project) => project.environmentId === options.environmentId && project.archivedAt == null,
   )?.id;
+}
+
+export function findExistingBotThread<
+  T extends {
+    readonly environmentId: EnvironmentId;
+    readonly id: ThreadId;
+    readonly bot?: { readonly botId: BotId } | null | undefined;
+    readonly archivedAt: unknown;
+    readonly updatedAt: string;
+  },
+>(threads: ReadonlyArray<T>, environmentId: EnvironmentId, botId: BotId): T | undefined {
+  let latest: T | undefined;
+  for (const thread of threads) {
+    if (
+      thread.environmentId !== environmentId ||
+      thread.bot?.botId !== botId ||
+      thread.archivedAt !== null
+    ) {
+      continue;
+    }
+    if (latest === undefined || thread.updatedAt > latest.updatedAt) {
+      latest = thread;
+    }
+  }
+  return latest;
 }

@@ -25,7 +25,7 @@ import { useStableCallback } from "~/hooks/useStableCallback";
 import { m } from "~/i18n/messages";
 import { cn, randomUUID } from "~/lib/utils";
 import { botEnvironment, botsEnvironmentIdsAtom } from "~/state/bots";
-import { readProjects, useQuietThreadShell } from "~/state/entities";
+import { readProjects, readThreadShells, useQuietThreadShell } from "~/state/entities";
 import { usePrimaryEnvironmentId } from "~/state/environments";
 import { environmentSummaries } from "~/state/presentation";
 import { useAtomCommand } from "~/state/use-atom-command";
@@ -38,7 +38,11 @@ import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { useSidebarMobile } from "../ui/sidebar";
 import { toastManager } from "../ui/toast";
 import { BotEditorDialog, type BotEditorMode } from "./BotEditorDialog";
-import { getBotColorStyle, resolveBotLaunchProjectId } from "./botPresentation";
+import {
+  findExistingBotThread,
+  getBotColorStyle,
+  resolveBotLaunchProjectId,
+} from "./botPresentation";
 import { BotIconGlyph } from "./BotThreadBadge";
 
 const SIDEBAR_BOTS_EXPANDED_STORAGE_KEY = "t3code:sidebar-bots-expanded:v1";
@@ -141,8 +145,20 @@ function SidebarBotRow(props: {
   const rowId = `bot:${props.environmentId}:${props.bot.id}`;
   const colorStyle = getBotColorStyle(props.bot.color);
 
-  const handleLaunch = async () => {
-    if (launchingRef.current || !canLaunch) return;
+  const handleLaunch = async (forceNew = false) => {
+    if (launchingRef.current) return;
+    if (!forceNew) {
+      const existing = findExistingBotThread(readThreadShells(), props.environmentId, props.bot.id);
+      if (existing !== undefined) {
+        if (isMobile) setOpenMobile(false);
+        void navigate({
+          to: "/$environmentId/$threadId",
+          params: buildThreadRouteParams(scopeThreadRef(existing.environmentId, existing.id)),
+        });
+        return;
+      }
+    }
+    if (!canLaunch) return;
     launchingRef.current = true;
     setLaunching(true);
 
@@ -278,7 +294,7 @@ function SidebarBotRow(props: {
             <MoreHorizontalIcon aria-hidden />
           </MenuTrigger>
           <MenuPopup align="end" sideOffset={4} className="min-w-44">
-            <MenuItem disabled={!canLaunch || launching} onClick={() => void handleLaunch()}>
+            <MenuItem disabled={!canLaunch || launching} onClick={() => void handleLaunch(true)}>
               <PlayIcon className="size-3.5" />
               <T>Launch new thread</T>
             </MenuItem>
