@@ -42,20 +42,43 @@ const BotCatalogFile = Schema.Struct({
 type BotCatalogFile = typeof BotCatalogFile.Type;
 
 const REVISION_ID_PATTERN = /^[a-z0-9][a-z0-9-]{0,80}$/;
+const REVISION_CACHE_MAX_ENTRIES = 256;
 const RevisionId = Schema.String.check(Schema.isPattern(REVISION_ID_PATTERN));
 
 const decodeBotId = Schema.decodeUnknownSync(BotId);
 const decodeRevisionId = Schema.decodeUnknownSync(RevisionId);
 const decodeBotCatalogJson = Schema.decodeUnknownSync(Schema.fromJsonString(BotCatalogFile));
-const encodeBotCatalogJson = Schema.encodeSync(Schema.fromJsonString(BotCatalogFile));
 const decodeBotRevisionJson = Schema.decodeUnknownSync(Schema.fromJsonString(BotRevision));
-const encodeBotRevisionJson = Schema.encodeSync(Schema.fromJsonString(BotRevision));
+const encodeUnknownJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 const decodeBotDefinitionEffect = Schema.decodeUnknownEffect(BotDefinition);
 const isBotOperationError = Schema.is(BotOperationError);
+
+function compareIsoStrings(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
 
 function toBotSummary(bot: BotDefinition): BotSummary {
   const { instructions: _instructions, ...summary } = bot;
   return summary;
+}
+
+function resolveOptionalDefault<T>(
+  incoming: T | null | undefined,
+  existing: T | undefined,
+): T | undefined {
+  if (incoming === undefined) return existing;
+  return incoming === null ? undefined : incoming;
+}
+
+function rememberRevision(cache: Map<string, BotRevision>, revision: BotRevision): void {
+  cache.delete(revision.revisionId);
+  cache.set(revision.revisionId, revision);
+  if (cache.size > REVISION_CACHE_MAX_ENTRIES) {
+    const oldestKey = cache.keys().next().value;
+    if (oldestKey !== undefined) {
+      cache.delete(oldestKey);
+    }
+  }
 }
 
 export interface BotMutationGuard<E = never, R = never> {
@@ -94,28 +117,34 @@ export class BotsCatalogService extends Context.Service<
     readonly list: () => Effect.Effect<BotCatalogSnapshot, BotOperationError>;
     readonly subscribe: () => Stream.Stream<BotCatalogSnapshot, BotOperationError>;
     readonly read: (botId: BotId) => Effect.Effect<BotDefinition, BotOperationError>;
-    readonly upsert: (input: BotsUpsertInput) => Effect.Effect<BotSummary, BotOperationError>;
-    readonly upsertGuarded: <E, R>(
-      input: BotsUpsertInput,
-      guard: BotMutationGuard<E, R>,
-    ) => Effect.Effect<BotSummary, BotOperationError | E, R>;
-    readonly create: (input: BotCreateInput) => Effect.Effect<BotSummary, BotOperationError>;
-    readonly createGuarded: <E, R>(
-      input: BotCreateInput,
-      guard: BotMutationGuard<E, R>,
-    ) => Effect.Effect<BotSummary, BotOperationError | E, R>;
-    readonly update: (input: BotUpdateInput) => Effect.Effect<BotSummary, BotOperationError>;
-    readonly updateGuarded: <E, R>(
-      input: BotUpdateInput,
-      guard: BotMutationGuard<E, R>,
-    ) => Effect.Effect<BotSummary, BotOperationError | E, R>;
-    readonly delete: (
-      botId: BotId,
-    ) => Effect.Effect<{ readonly deleted: boolean }, BotOperationError>;
-    readonly deleteGuarded: <E, R>(
-      botId: BotId,
-      guard: BotMutationGuard<E, R>,
-    ) => Effect.Effect<{ readonly deleted: boolean }, BotOperationError | E, R>;
+    readonly upsert: {
+      (input: BotsUpsertInput): Effect.Effect<BotSummary, BotOperationError>;
+      <E, R>(
+        input: BotsUpsertInput,
+        guard: BotMutationGuard<E, R>,
+      ): Effect.Effect<BotSummary, BotOperationError | E, R>;
+    };
+    readonly create: {
+      (input: BotCreateInput): Effect.Effect<BotSummary, BotOperationError>;
+      <E, R>(
+        input: BotCreateInput,
+        guard: BotMutationGuard<E, R>,
+      ): Effect.Effect<BotSummary, BotOperationError | E, R>;
+    };
+    readonly update: {
+      (input: BotUpdateInput): Effect.Effect<BotSummary, BotOperationError>;
+      <E, R>(
+        input: BotUpdateInput,
+        guard: BotMutationGuard<E, R>,
+      ): Effect.Effect<BotSummary, BotOperationError | E, R>;
+    };
+    readonly delete: {
+      (botId: BotId): Effect.Effect<{ readonly deleted: boolean }, BotOperationError>;
+      <E, R>(
+        botId: BotId,
+        guard: BotMutationGuard<E, R>,
+      ): Effect.Effect<{ readonly deleted: boolean }, BotOperationError | E, R>;
+    };
     readonly restoreStarter: () => Effect.Effect<BotSummary, BotOperationError>;
     readonly createRevision: (botId: BotId) => Effect.Effect<BotRevision, BotOperationError>;
     readonly readRevision: (revisionId: string) => Effect.Effect<BotRevision, BotOperationError>;
@@ -134,9 +163,11 @@ const make = Effect.gen(function* () {
   const revisionFilePath = (revisionId: string) => path.join(revisionsDir, `r-${revisionId}.json`);
 
   const bots = new Map<BotId, BotDefinition>();
+  const revisionCache = new Map<string, BotRevision>();
   const degradedEntries = new Map<string, BotDegradedEntry>();
   let seededStarters: BotId[] = [];
   let catalogCorrupt = false;
+  let cachedSnapshot: BotCatalogSnapshot | null = null;
 
   const catalogLock = yield* Semaphore.make(1);
   const changesPubSub = yield* PubSub.sliding<void>(1);
@@ -166,20 +197,29 @@ const make = Effect.gen(function* () {
   };
 
   const snapshotSync = (): BotCatalogSnapshot => {
-    const summaries = Array.from(bots.values())
-      .map(toBotSummary)
-      .toSorted((a, b) => a.createdAt.localeCompare(b.createdAt));
+    if (cachedSnapshot !== null) {
+      return cachedSnapshot;
+    }
+    const summaries: Array<BotSummary> = [];
+    for (const bot of bots.values()) {
+      summaries.push(toBotSummary(bot));
+    }
+    summaries.sort((a, b) => compareIsoStrings(a.createdAt, b.createdAt));
     const pluginCreatorDeleted =
       seededStarters.includes(PLUGIN_CREATOR_BOT_ID) && !bots.has(PLUGIN_CREATOR_BOT_ID);
     const degraded = Array.from(degradedEntries.values());
-    return {
+    cachedSnapshot = {
       bots: summaries,
       pluginCreatorDeleted,
       ...(degraded.length > 0 ? { degraded } : {}),
     };
+    return cachedSnapshot;
   };
 
-  const publishChange = PubSub.publish(changesPubSub, undefined).pipe(Effect.asVoid);
+  const publishChange = Effect.suspend(() => {
+    cachedSnapshot = null;
+    return PubSub.publish(changesPubSub, undefined).pipe(Effect.asVoid);
+  });
 
   const writeAtomically = (filePath: string, contents: string) =>
     writeFileStringAtomically({ filePath, contents }).pipe(
@@ -187,23 +227,19 @@ const make = Effect.gen(function* () {
       Effect.provideService(Path.Path, path),
     );
 
-  const persistCatalogRaw = () => {
-    const payload: BotCatalogFile = {
-      schemaVersion: 1,
-      seededStarters,
-      bots: Array.from(bots.values()),
-    };
-    return writeAtomically(catalogPath, `${encodeBotCatalogJson(payload)}\n`);
-  };
+  const persistCatalogPayloadRaw = (payload: BotCatalogFile) =>
+    writeAtomically(catalogPath, `${encodeUnknownJson(payload)}\n`);
 
-  const persistCatalog = Effect.fn("BotsCatalogService.persistCatalog")(function* () {
+  const persistCatalogPayload = Effect.fn("BotsCatalogService.persistCatalog")(function* (
+    payload: BotCatalogFile,
+  ) {
     if (catalogCorrupt) {
       return yield* new BotOperationError({
         code: "storage_error",
         message: "Bot catalog file on disk is corrupt; refusing to overwrite.",
       });
     }
-    yield* persistCatalogRaw().pipe(
+    yield* persistCatalogPayloadRaw(payload).pipe(
       Effect.mapError(
         () =>
           new BotOperationError({
@@ -213,6 +249,78 @@ const make = Effect.gen(function* () {
       ),
     );
   });
+
+  const buildCandidatePayload = (
+    nextBot?: BotDefinition,
+    deletedBotId?: BotId,
+    nextSeededStarters: ReadonlyArray<BotId> = seededStarters,
+  ): BotCatalogFile => {
+    const nextBots: Array<BotDefinition> = [];
+    let replaced = false;
+    for (const [id, bot] of bots) {
+      if (deletedBotId !== undefined && id === deletedBotId) continue;
+      if (nextBot !== undefined && id === nextBot.id) {
+        nextBots.push(nextBot);
+        replaced = true;
+      } else {
+        nextBots.push(bot);
+      }
+    }
+    if (nextBot !== undefined && !replaced) {
+      nextBots.push(nextBot);
+    }
+    return {
+      schemaVersion: 1,
+      seededStarters: nextSeededStarters,
+      bots: nextBots,
+    };
+  };
+
+  const buildBotCandidate = (input: {
+    readonly id: BotId;
+    readonly existing?: BotDefinition | undefined;
+    readonly name: string;
+    readonly description: string;
+    readonly icon: BotIcon;
+    readonly color: BotColor;
+    readonly instructions: string;
+    readonly defaultProviderInstanceId?: ProviderInstanceId | null | undefined;
+    readonly defaultModel?: string | null | undefined;
+    readonly defaultReasoningLevel?: string | null | undefined;
+    readonly defaultProjectId?: ProjectId | null | undefined;
+    readonly nowIso: string;
+  }): BotDefinition => {
+    const defaultProviderInstanceId = resolveOptionalDefault(
+      input.defaultProviderInstanceId,
+      input.existing?.defaultProviderInstanceId,
+    );
+    const defaultModel = resolveOptionalDefault(input.defaultModel, input.existing?.defaultModel);
+    const defaultReasoningLevel = resolveOptionalDefault(
+      input.defaultReasoningLevel,
+      input.existing?.defaultReasoningLevel,
+    );
+    const defaultProjectId = resolveOptionalDefault(
+      input.defaultProjectId,
+      input.existing?.defaultProjectId,
+    );
+    return {
+      id: input.id,
+      name: input.name,
+      description: input.description,
+      icon: input.icon,
+      color: input.color,
+      ...(input.existing?.starterKey !== undefined
+        ? { starterKey: input.existing.starterKey }
+        : {}),
+      ...(defaultProviderInstanceId !== undefined ? { defaultProviderInstanceId } : {}),
+      ...(defaultModel !== undefined ? { defaultModel } : {}),
+      ...(defaultReasoningLevel !== undefined ? { defaultReasoningLevel } : {}),
+      ...(defaultProjectId !== undefined ? { defaultProjectId } : {}),
+      instructions: input.instructions,
+      createdAt: input.existing?.createdAt ?? input.nowIso,
+      updatedAt: input.nowIso,
+    };
+  };
 
   // Startup hydration: validate catalog.json, leave corrupt file untouched, and seed Plugin Creator once.
   yield* fs.makeDirectory(revisionsDir, { recursive: true });
@@ -230,7 +338,7 @@ const make = Effect.gen(function* () {
     const starter = makePluginCreatorStarterBot(nowIso);
     seededStarters = [PLUGIN_CREATOR_BOT_ID];
     bots.set(starter.id, starter);
-    yield* persistCatalogRaw();
+    yield* persistCatalogPayloadRaw(buildCandidatePayload());
   } else {
     const parsed = yield* Effect.try({
       try: () => decodeBotCatalogJson(catalogContentOpt.value),
@@ -250,9 +358,10 @@ const make = Effect.gen(function* () {
       if (!seededStarters.includes(PLUGIN_CREATOR_BOT_ID) && !bots.has(PLUGIN_CREATOR_BOT_ID)) {
         const nowIso = DateTime.formatIso(yield* DateTime.now);
         const starter = makePluginCreatorStarterBot(nowIso);
-        seededStarters.push(PLUGIN_CREATOR_BOT_ID);
+        const nextSeeded = [...seededStarters, PLUGIN_CREATOR_BOT_ID];
+        yield* persistCatalogPayloadRaw(buildCandidatePayload(starter, undefined, nextSeeded));
+        seededStarters = nextSeeded;
         bots.set(starter.id, starter);
-        yield* persistCatalogRaw();
       }
     }
   }
@@ -270,7 +379,7 @@ const make = Effect.gen(function* () {
         const subscription = yield* PubSub.subscribe(changesPubSub);
         return Stream.concat(
           Stream.fromEffect(list()),
-          Stream.fromSubscription(subscription).pipe(Stream.mapEffect(() => list())),
+          Stream.fromSubscription(subscription).pipe(Stream.map(snapshotSync)),
         );
       }),
     );
@@ -289,14 +398,15 @@ const make = Effect.gen(function* () {
     },
   );
 
-  const upsertGuarded: BotsCatalogService["Service"]["upsertGuarded"] = Effect.fn(
-    "BotsCatalogService.upsert",
-  )(function* <E, R>(input: BotsUpsertInput, guard: BotMutationGuard<E, R>) {
+  const upsertImpl = Effect.fn("BotsCatalogService.upsert")(function* <E, R>(
+    input: BotsUpsertInput,
+    guard: BotMutationGuard<E, R>,
+  ) {
     const botId = yield* validateBotId(input.id);
     yield* validateInstructionsSize(input.instructions);
     return yield* catalogLock.withPermits(1)(
       Effect.gen(function* () {
-        if (guard.beforeCommit) {
+        if (guard?.beforeCommit) {
           yield* guard.beforeCommit;
         }
         const existing = bots.get(botId);
@@ -313,73 +423,42 @@ const make = Effect.gen(function* () {
           });
         }
         const nowIso = DateTime.formatIso(yield* DateTime.now);
-        const resolvedDefaultProvider =
-          input.defaultProviderInstanceId === undefined
-            ? existing?.defaultProviderInstanceId
-            : input.defaultProviderInstanceId === null
-              ? undefined
-              : input.defaultProviderInstanceId;
-        const resolvedDefaultModel =
-          input.defaultModel === undefined
-            ? existing?.defaultModel
-            : input.defaultModel === null
-              ? undefined
-              : input.defaultModel;
-        const resolvedDefaultReasoningLevel =
-          input.defaultReasoningLevel === undefined
-            ? existing?.defaultReasoningLevel
-            : input.defaultReasoningLevel === null
-              ? undefined
-              : input.defaultReasoningLevel;
-        const resolvedDefaultProject =
-          input.defaultProjectId === undefined
-            ? existing?.defaultProjectId
-            : input.defaultProjectId === null
-              ? undefined
-              : input.defaultProjectId;
-        const nextBot: BotDefinition = {
+        const nextBot = buildBotCandidate({
           id: botId,
+          existing,
           name: input.name,
           description: input.description,
           icon: input.icon,
           color: input.color,
-          ...(existing?.starterKey !== undefined ? { starterKey: existing.starterKey } : {}),
-          ...(resolvedDefaultProvider !== undefined
-            ? { defaultProviderInstanceId: resolvedDefaultProvider }
-            : {}),
-          ...(resolvedDefaultModel !== undefined ? { defaultModel: resolvedDefaultModel } : {}),
-          ...(resolvedDefaultReasoningLevel !== undefined
-            ? { defaultReasoningLevel: resolvedDefaultReasoningLevel }
-            : {}),
-          ...(resolvedDefaultProject !== undefined
-            ? { defaultProjectId: resolvedDefaultProject }
-            : {}),
           instructions: input.instructions,
-          createdAt: existing?.createdAt ?? nowIso,
-          updatedAt: nowIso,
-        };
+          defaultProviderInstanceId: input.defaultProviderInstanceId,
+          defaultModel: input.defaultModel,
+          defaultReasoningLevel: input.defaultReasoningLevel,
+          defaultProjectId: input.defaultProjectId,
+          nowIso,
+        });
+        yield* persistCatalogPayload(buildCandidatePayload(nextBot));
         bots.set(botId, nextBot);
-        yield* persistCatalog();
         yield* publishChange;
         return toBotSummary(nextBot);
       }),
     );
   });
 
-  const upsert: BotsCatalogService["Service"]["upsert"] = Effect.fn("BotsCatalogService.upsert")(
-    function* (input: BotsUpsertInput) {
-      return yield* upsertGuarded<never, never>(input, {});
-    },
-  );
+  const upsert: BotsCatalogService["Service"]["upsert"] = (<E = never, R = never>(
+    input: BotsUpsertInput,
+    guard?: BotMutationGuard<E, R>,
+  ) => upsertImpl(input, guard ?? {})) as BotsCatalogService["Service"]["upsert"];
 
-  const createGuarded: BotsCatalogService["Service"]["createGuarded"] = Effect.fn(
-    "BotsCatalogService.create",
-  )(function* <E, R>(input: BotCreateInput, guard: BotMutationGuard<E, R>) {
+  const createImpl = Effect.fn("BotsCatalogService.create")(function* <E, R>(
+    input: BotCreateInput,
+    guard: BotMutationGuard<E, R>,
+  ) {
     const botId = yield* validateBotId(input.id);
     yield* validateInstructionsSize(input.instructions);
     return yield* catalogLock.withPermits(1)(
       Effect.gen(function* () {
-        if (guard.beforeCommit) {
+        if (guard?.beforeCommit) {
           yield* guard.beforeCommit;
         }
         if (botId === PLUGIN_CREATOR_BOT_ID) {
@@ -401,26 +480,21 @@ const make = Effect.gen(function* () {
           });
         }
         const nowIso = DateTime.formatIso(yield* DateTime.now);
-        const validated = yield* decodeBotDefinitionEffect({
-          id: botId,
-          name: input.name,
-          description: input.description,
-          icon: input.icon,
-          color: input.color,
-          ...(input.defaultProviderInstanceId !== undefined
-            ? { defaultProviderInstanceId: input.defaultProviderInstanceId }
-            : {}),
-          ...(input.defaultModel !== undefined ? { defaultModel: input.defaultModel } : {}),
-          ...(input.defaultReasoningLevel !== undefined
-            ? { defaultReasoningLevel: input.defaultReasoningLevel }
-            : {}),
-          ...(input.defaultProjectId !== undefined
-            ? { defaultProjectId: input.defaultProjectId }
-            : {}),
-          instructions: input.instructions,
-          createdAt: nowIso,
-          updatedAt: nowIso,
-        }).pipe(
+        const validated = yield* decodeBotDefinitionEffect(
+          buildBotCandidate({
+            id: botId,
+            name: input.name,
+            description: input.description,
+            icon: input.icon,
+            color: input.color,
+            instructions: input.instructions,
+            defaultProviderInstanceId: input.defaultProviderInstanceId,
+            defaultModel: input.defaultModel,
+            defaultReasoningLevel: input.defaultReasoningLevel,
+            defaultProjectId: input.defaultProjectId,
+            nowIso,
+          }),
+        ).pipe(
           Effect.mapError(
             () =>
               new BotOperationError({
@@ -429,30 +503,30 @@ const make = Effect.gen(function* () {
               }),
           ),
         );
+        yield* persistCatalogPayload(buildCandidatePayload(validated));
         bots.set(botId, validated);
-        yield* persistCatalog();
         yield* publishChange;
         return toBotSummary(validated);
       }),
     );
   });
 
-  const create: BotsCatalogService["Service"]["create"] = Effect.fn("BotsCatalogService.create")(
-    function* (input: BotCreateInput) {
-      return yield* createGuarded<never, never>(input, {});
-    },
-  );
+  const create: BotsCatalogService["Service"]["create"] = (<E = never, R = never>(
+    input: BotCreateInput,
+    guard?: BotMutationGuard<E, R>,
+  ) => createImpl(input, guard ?? {})) as BotsCatalogService["Service"]["create"];
 
-  const updateGuarded: BotsCatalogService["Service"]["updateGuarded"] = Effect.fn(
-    "BotsCatalogService.update",
-  )(function* <E, R>(input: BotUpdateInput, guard: BotMutationGuard<E, R>) {
+  const updateImpl = Effect.fn("BotsCatalogService.update")(function* <E, R>(
+    input: BotUpdateInput,
+    guard: BotMutationGuard<E, R>,
+  ) {
     const botId = yield* validateBotId(input.id);
     if (input.instructions !== undefined) {
       yield* validateInstructionsSize(input.instructions);
     }
     return yield* catalogLock.withPermits(1)(
       Effect.gen(function* () {
-        if (guard.beforeCommit) {
+        if (guard?.beforeCommit) {
           yield* guard.beforeCommit;
         }
         const existing = bots.get(botId);
@@ -463,51 +537,22 @@ const make = Effect.gen(function* () {
           });
         }
         const nowIso = DateTime.formatIso(yield* DateTime.now);
-        const resolvedDefaultProvider =
-          input.defaultProviderInstanceId === undefined
-            ? existing.defaultProviderInstanceId
-            : input.defaultProviderInstanceId === null
-              ? undefined
-              : input.defaultProviderInstanceId;
-        const resolvedDefaultModel =
-          input.defaultModel === undefined
-            ? existing.defaultModel
-            : input.defaultModel === null
-              ? undefined
-              : input.defaultModel;
-        const resolvedDefaultReasoningLevel =
-          input.defaultReasoningLevel === undefined
-            ? existing.defaultReasoningLevel
-            : input.defaultReasoningLevel === null
-              ? undefined
-              : input.defaultReasoningLevel;
-        const resolvedDefaultProject =
-          input.defaultProjectId === undefined
-            ? existing.defaultProjectId
-            : input.defaultProjectId === null
-              ? undefined
-              : input.defaultProjectId;
-        const nextBot = yield* decodeBotDefinitionEffect({
-          id: botId,
-          name: input.name ?? existing.name,
-          description: input.description ?? existing.description,
-          icon: input.icon ?? existing.icon,
-          color: input.color ?? existing.color,
-          ...(existing.starterKey !== undefined ? { starterKey: existing.starterKey } : {}),
-          ...(resolvedDefaultProvider !== undefined
-            ? { defaultProviderInstanceId: resolvedDefaultProvider }
-            : {}),
-          ...(resolvedDefaultModel !== undefined ? { defaultModel: resolvedDefaultModel } : {}),
-          ...(resolvedDefaultReasoningLevel !== undefined
-            ? { defaultReasoningLevel: resolvedDefaultReasoningLevel }
-            : {}),
-          ...(resolvedDefaultProject !== undefined
-            ? { defaultProjectId: resolvedDefaultProject }
-            : {}),
-          instructions: input.instructions ?? existing.instructions,
-          createdAt: existing.createdAt,
-          updatedAt: nowIso,
-        }).pipe(
+        const nextBot = yield* decodeBotDefinitionEffect(
+          buildBotCandidate({
+            id: botId,
+            existing,
+            name: input.name ?? existing.name,
+            description: input.description ?? existing.description,
+            icon: input.icon ?? existing.icon,
+            color: input.color ?? existing.color,
+            instructions: input.instructions ?? existing.instructions,
+            defaultProviderInstanceId: input.defaultProviderInstanceId,
+            defaultModel: input.defaultModel,
+            defaultReasoningLevel: input.defaultReasoningLevel,
+            defaultProjectId: input.defaultProjectId,
+            nowIso,
+          }),
+        ).pipe(
           Effect.mapError(
             () =>
               new BotOperationError({
@@ -516,44 +561,44 @@ const make = Effect.gen(function* () {
               }),
           ),
         );
+        yield* persistCatalogPayload(buildCandidatePayload(nextBot));
         bots.set(botId, nextBot);
-        yield* persistCatalog();
         yield* publishChange;
         return toBotSummary(nextBot);
       }),
     );
   });
 
-  const update: BotsCatalogService["Service"]["update"] = Effect.fn("BotsCatalogService.update")(
-    function* (input: BotUpdateInput) {
-      return yield* updateGuarded<never, never>(input, {});
-    },
-  );
+  const update: BotsCatalogService["Service"]["update"] = (<E = never, R = never>(
+    input: BotUpdateInput,
+    guard?: BotMutationGuard<E, R>,
+  ) => updateImpl(input, guard ?? {})) as BotsCatalogService["Service"]["update"];
 
-  const deleteGuarded: BotsCatalogService["Service"]["deleteGuarded"] = Effect.fn(
-    "BotsCatalogService.delete",
-  )(function* <E, R>(rawId: BotId, guard: BotMutationGuard<E, R>) {
+  const removeImpl = Effect.fn("BotsCatalogService.delete")(function* <E, R>(
+    rawId: BotId,
+    guard: BotMutationGuard<E, R>,
+  ) {
     const botId = yield* validateBotId(rawId);
     return yield* catalogLock.withPermits(1)(
       Effect.gen(function* () {
-        if (guard.beforeCommit) {
+        if (guard?.beforeCommit) {
           yield* guard.beforeCommit;
         }
-        const deleted = bots.delete(botId);
-        if (deleted) {
-          yield* persistCatalog();
-          yield* publishChange;
+        if (!bots.has(botId)) {
+          return { deleted: false };
         }
-        return { deleted };
+        yield* persistCatalogPayload(buildCandidatePayload(undefined, botId));
+        bots.delete(botId);
+        yield* publishChange;
+        return { deleted: true };
       }),
     );
   });
 
-  const remove: BotsCatalogService["Service"]["delete"] = Effect.fn("BotsCatalogService.delete")(
-    function* (rawId: BotId) {
-      return yield* deleteGuarded<never, never>(rawId, {});
-    },
-  );
+  const remove: BotsCatalogService["Service"]["delete"] = (<E = never, R = never>(
+    rawId: BotId,
+    guard?: BotMutationGuard<E, R>,
+  ) => removeImpl(rawId, guard ?? {})) as BotsCatalogService["Service"]["delete"];
 
   const restoreStarter: BotsCatalogService["Service"]["restoreStarter"] = Effect.fn(
     "BotsCatalogService.restoreStarter",
@@ -569,11 +614,12 @@ const make = Effect.gen(function* () {
           });
         }
         const starter = makePluginCreatorStarterBot(nowIso);
-        if (!seededStarters.includes(PLUGIN_CREATOR_BOT_ID)) {
-          seededStarters.push(PLUGIN_CREATOR_BOT_ID);
-        }
+        const nextSeeded = seededStarters.includes(PLUGIN_CREATOR_BOT_ID)
+          ? seededStarters
+          : [...seededStarters, PLUGIN_CREATOR_BOT_ID];
+        yield* persistCatalogPayload(buildCandidatePayload(starter, undefined, nextSeeded));
+        seededStarters = nextSeeded;
         bots.set(PLUGIN_CREATOR_BOT_ID, starter);
-        yield* persistCatalog();
         yield* publishChange;
         return toBotSummary(starter);
       }),
@@ -606,10 +652,7 @@ const make = Effect.gen(function* () {
       }),
       createdAt: nowIso,
     };
-    yield* writeAtomically(
-      revisionFilePath(revisionId),
-      `${encodeBotRevisionJson(revision)}\n`,
-    ).pipe(
+    yield* writeAtomically(revisionFilePath(revisionId), `${encodeUnknownJson(revision)}\n`).pipe(
       Effect.mapError(
         () =>
           new BotOperationError({
@@ -618,12 +661,17 @@ const make = Effect.gen(function* () {
           }),
       ),
     );
+    rememberRevision(revisionCache, revision);
     return revision;
   });
 
   const readRevision: BotsCatalogService["Service"]["readRevision"] = Effect.fn(
     "BotsCatalogService.readRevision",
   )(function* (rawRevisionId) {
+    const directHit = revisionCache.get(rawRevisionId);
+    if (directHit !== undefined) {
+      return directHit;
+    }
     const revisionId = yield* Effect.try({
       try: () => decodeRevisionId(rawRevisionId.toLowerCase()),
       catch: () =>
@@ -632,6 +680,10 @@ const make = Effect.gen(function* () {
           message: `Invalid bot revision id '${rawRevisionId}'.`,
         }),
     });
+    const cached = revisionCache.get(revisionId);
+    if (cached !== undefined) {
+      return cached;
+    }
     const raw = yield* fs.readFileString(revisionFilePath(revisionId)).pipe(
       Effect.catchIf(
         (error) => error.reason._tag === "NotFound",
@@ -652,7 +704,7 @@ const make = Effect.gen(function* () {
             }),
       ),
     );
-    return yield* Effect.try({
+    const decoded = yield* Effect.try({
       try: () => decodeBotRevisionJson(raw),
       catch: () =>
         new BotOperationError({
@@ -660,6 +712,8 @@ const make = Effect.gen(function* () {
           message: `Bot revision '${revisionId}' on disk is corrupt.`,
         }),
     });
+    rememberRevision(revisionCache, decoded);
+    return decoded;
   });
 
   return BotsCatalogService.of({
@@ -667,13 +721,9 @@ const make = Effect.gen(function* () {
     subscribe,
     read,
     upsert,
-    upsertGuarded,
     create,
-    createGuarded,
     update,
-    updateGuarded,
     delete: remove,
-    deleteGuarded,
     restoreStarter,
     createRevision,
     readRevision,

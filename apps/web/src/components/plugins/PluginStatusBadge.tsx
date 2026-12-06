@@ -1,7 +1,11 @@
 import type { PluginRuntimeStatus, PluginStatusTone } from "@t3tools/shared/pluginSandbox";
 
 import { cn } from "~/lib/utils";
-import { formatPluginStatusLabel, usePluginCountdownTick } from "./pluginLayoutStore";
+import {
+  formatPluginStatusLabel,
+  usePluginCountdownTick,
+  usePluginLayoutStore,
+} from "./pluginLayoutStore";
 
 const TONE_CLASS_NAMES: Readonly<Record<PluginStatusTone, string>> = {
   neutral: "bg-muted text-muted-foreground",
@@ -11,10 +15,10 @@ const TONE_CLASS_NAMES: Readonly<Record<PluginStatusTone, string>> = {
   danger: "bg-destructive/15 text-destructive",
 };
 
-export function PluginStatusBadge(props: {
+function PluginStatusBadge(props: {
   readonly status: PluginRuntimeStatus | undefined;
-  readonly compact?: boolean;
-  readonly className?: string;
+  readonly compact?: boolean | undefined;
+  readonly className?: string | undefined;
 }) {
   const hasCountdown = props.status?.until !== undefined;
   const nowMs = usePluginCountdownTick(hasCountdown);
@@ -35,4 +39,15 @@ export function PluginStatusBadge(props: {
       {label}
     </span>
   );
+}
+
+export function PluginStatusBadgeForKey(props: {
+  readonly pluginKey: string | null;
+  readonly compact?: boolean;
+  readonly className?: string;
+}) {
+  const status = usePluginLayoutStore((s) =>
+    props.pluginKey !== null ? s.statusByKey[props.pluginKey] : undefined,
+  );
+  return <PluginStatusBadge status={status} compact={props.compact} className={props.className} />;
 }

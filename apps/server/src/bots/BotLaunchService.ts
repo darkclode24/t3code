@@ -6,6 +6,7 @@ import {
   MessageId,
   ModelSelection,
   OrchestrationV2ThreadLaunchWorkspaceStrategy,
+  type Project,
   ProjectId,
   PROVIDER_DISPLAY_NAMES,
   type RuntimeMode,
@@ -69,8 +70,10 @@ type AcceptedBotLaunchRecord = typeof AcceptedBotLaunchRecord.Type;
 const decodeAcceptedLaunchJson = Schema.decodeUnknownSync(
   Schema.fromJsonString(AcceptedBotLaunchRecord),
 );
-const encodeAcceptedLaunchJson = Schema.encodeSync(Schema.fromJsonString(AcceptedBotLaunchRecord));
+const encodeUnknownJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
 const isBotOperationError = Schema.is(BotOperationError);
+const utf8Encoder = new TextEncoder();
+const LAUNCH_RECORD_CACHE_MAX_ENTRIES = 256;
 
 export interface BotLaunchRequest {
   readonly botId: BotId;
@@ -215,23 +218,57 @@ const make = Effect.gen(function* () {
     ),
   );
 
-  const launchLocks = new Map<string, Semaphore.Semaphore>();
-  const lockForLaunch = (key: string): Semaphore.Semaphore => {
-    let sem = launchLocks.get(key);
-    if (!sem) {
-      sem = Semaphore.makeUnsafe(1);
-      launchLocks.set(key, sem);
+  const launchLocks = new Map<string, { readonly sem: Semaphore.Semaphore; waiters: number }>();
+  const launchRecordCache = new Map<string, AcceptedBotLaunchRecord>();
+
+  const rememberLaunchRecord = (hash: string, record: AcceptedBotLaunchRecord) => {
+    launchRecordCache.delete(hash);
+    launchRecordCache.set(hash, record);
+    if (launchRecordCache.size > LAUNCH_RECORD_CACHE_MAX_ENTRIES) {
+      const oldestKey = launchRecordCache.keys().next().value;
+      if (oldestKey !== undefined) {
+        launchRecordCache.delete(oldestKey);
+      }
     }
-    return sem;
   };
+
+  const withLaunchLock = <A, E, R>(
+    key: string,
+    effect: Effect.Effect<A, E, R>,
+  ): Effect.Effect<A, E, R> =>
+    Effect.suspend(() => {
+      let entry = launchLocks.get(key);
+      if (!entry) {
+        entry = { sem: Semaphore.makeUnsafe(1), waiters: 0 };
+        launchLocks.set(key, entry);
+      }
+      entry.waiters += 1;
+      const activeEntry = entry;
+      return activeEntry.sem
+        .withPermits(1)(effect)
+        .pipe(
+          Effect.ensuring(
+            Effect.sync(() => {
+              activeEntry.waiters -= 1;
+              if (activeEntry.waiters <= 0 && launchLocks.get(key) === activeEntry) {
+                launchLocks.delete(key);
+              }
+            }),
+          ),
+        );
+    });
 
   const launchRecordPath = (hash: string) => path.join(launchesDir, `l-${hash}.json`);
 
   const readLaunchRecord = Effect.fn("readLaunchRecord")(function* (hash: string) {
-    const filePath = launchRecordPath(hash);
-    const exists = yield* fs.exists(filePath).pipe(Effect.orElseSucceed(() => false));
-    if (!exists) return null;
-    const raw = yield* fs.readFileString(filePath).pipe(
+    const cached = launchRecordCache.get(hash);
+    if (cached !== undefined) return cached;
+    const rawOpt = yield* fs.readFileString(launchRecordPath(hash)).pipe(
+      Effect.asSome,
+      Effect.catchIf(
+        (error) => error.reason._tag === "NotFound",
+        () => Effect.succeedNone,
+      ),
       Effect.mapError(
         () =>
           new BotOperationError({
@@ -240,23 +277,27 @@ const make = Effect.gen(function* () {
           }),
       ),
     );
-    return yield* Effect.try({
-      try: () => decodeAcceptedLaunchJson(raw),
+    if (Option.isNone(rawOpt)) return null;
+    const decoded = yield* Effect.try({
+      try: () => decodeAcceptedLaunchJson(rawOpt.value),
       catch: () =>
         new BotOperationError({
           code: "storage_error",
           message: "Corrupt persisted bot launch record.",
         }),
     });
+    rememberLaunchRecord(hash, decoded);
+    return decoded;
   });
 
   const writeLaunchRecord = (hash: string, record: AcceptedBotLaunchRecord) =>
     writeFileStringAtomically({
       filePath: launchRecordPath(hash),
-      contents: `${encodeAcceptedLaunchJson(record)}\n`,
+      contents: `${encodeUnknownJson(record)}\n`,
     }).pipe(
       Effect.provideService(FileSystem.FileSystem, fs),
       Effect.provideService(Path.Path, path),
+      Effect.tap(() => Effect.sync(() => rememberLaunchRecord(hash, record))),
       Effect.mapError(
         () =>
           new BotOperationError({
@@ -267,16 +308,15 @@ const make = Effect.gen(function* () {
     );
 
   const removeLaunchRecord = (hash: string) =>
-    fs.remove(launchRecordPath(hash), { force: true }).pipe(Effect.ignore);
+    Effect.sync(() => {
+      launchRecordCache.delete(hash);
+    }).pipe(Effect.andThen(fs.remove(launchRecordPath(hash), { force: true })), Effect.ignore);
 
   const launch: BotLaunchService["Service"]["launch"] = Effect.fn("BotLaunchService.launch")(
     function* (input) {
       const requestNamespace = input.requestNamespace ?? "bot-launch";
       const hash = yield* crypto
-        .digest(
-          Digest.sha256,
-          new TextEncoder().encode(`${requestNamespace}\n${input.launchRequestId}`),
-        )
+        .digest(Digest.sha256, utf8Encoder.encode(`${requestNamespace}\n${input.launchRequestId}`))
         .pipe(
           Effect.map((digest) => Hex.encode(digest).slice(0, 32)),
           Effect.orDie,
@@ -285,7 +325,8 @@ const make = Effect.gen(function* () {
       const threadId = ThreadId.make(`bot-launch:${hash}`);
       const defaultMessageId = MessageId.make(`bot-launch:${hash}`);
 
-      return yield* lockForLaunch(hash).withPermits(1)(
+      return yield* withLaunchLock(
+        hash,
         Effect.gen(function* () {
           const existingRecord = yield* readLaunchRecord(hash);
           let launchRecord: AcceptedBotLaunchRecord;
@@ -311,6 +352,7 @@ const make = Effect.gen(function* () {
             botTitle = bot.name;
 
             let resolvedProjectId: ProjectId;
+            let project: Project | undefined;
             if (input.projectId !== undefined) {
               const explicitProject = yield* projects.getById(input.projectId).pipe(
                 Effect.mapError(
@@ -328,12 +370,14 @@ const make = Effect.gen(function* () {
                 });
               }
               resolvedProjectId = input.projectId;
+              project = explicitProject.value;
             } else if (bot.defaultProjectId !== undefined) {
               const botProject = yield* projects
                 .getById(bot.defaultProjectId)
                 .pipe(Effect.orElseSucceed(() => Option.none()));
               if (Option.isSome(botProject)) {
                 resolvedProjectId = bot.defaultProjectId;
+                project = botProject.value;
               } else {
                 const scratch = yield* managedFolders.ensureScratchProject.pipe(
                   Effect.mapError(
@@ -345,6 +389,10 @@ const make = Effect.gen(function* () {
                   ),
                 );
                 resolvedProjectId = scratch.projectId;
+                project = yield* projects.getById(resolvedProjectId).pipe(
+                  Effect.map(Option.getOrUndefined),
+                  Effect.orElseSucceed(() => undefined),
+                );
               }
             } else {
               const scratch = yield* managedFolders.ensureScratchProject.pipe(
@@ -357,12 +405,12 @@ const make = Effect.gen(function* () {
                 ),
               );
               resolvedProjectId = scratch.projectId;
+              project = yield* projects.getById(resolvedProjectId).pipe(
+                Effect.map(Option.getOrUndefined),
+                Effect.orElseSucceed(() => undefined),
+              );
             }
 
-            const project = yield* projects.getById(resolvedProjectId).pipe(
-              Effect.map(Option.getOrUndefined),
-              Effect.orElseSucceed(() => undefined),
-            );
             const settings = yield* serverSettings.getSettings.pipe(
               Effect.mapError(
                 () =>
@@ -376,31 +424,46 @@ const make = Effect.gen(function* () {
             const projectSettings = project
               ? resolveProjectSettings(settings, resolvedProjectId, project).settings
               : settings;
-            const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
 
-            const resolvedSelectionFromSettings =
-              resolveNewThreadModelSelection({
-                explicitSelection: input.modelSelection ?? null,
-                defaultSelection:
-                  projectSettings.defaultModelSelection ?? settings.defaultModelSelection ?? null,
-                fallbackSelection:
-                  projectSettings.fallbackModelSelection ?? settings.fallbackModelSelection ?? null,
-                providers,
-                settings,
-                projectId: resolvedProjectId,
-                now: nowMs,
-              }).selection ??
-              pickFallbackProviderModel(providers, bot.defaultProviderInstanceId, bot.defaultModel);
-
-            const baseModelSelection =
-              input.modelSelection ??
-              (bot.defaultProviderInstanceId !== undefined || bot.defaultModel !== undefined
-                ? (pickFallbackProviderModel(
+            let baseModelSelection: ModelSelection | null;
+            if (input.modelSelection !== undefined) {
+              baseModelSelection = input.modelSelection;
+            } else {
+              const botPreferred =
+                bot.defaultProviderInstanceId !== undefined || bot.defaultModel !== undefined
+                  ? pickFallbackProviderModel(
+                      providers,
+                      bot.defaultProviderInstanceId,
+                      bot.defaultModel,
+                    )
+                  : null;
+              if (botPreferred !== null) {
+                baseModelSelection = botPreferred;
+              } else {
+                const nowMs = DateTime.toEpochMillis(yield* DateTime.now);
+                baseModelSelection =
+                  resolveNewThreadModelSelection({
+                    explicitSelection: null,
+                    defaultSelection:
+                      projectSettings.defaultModelSelection ??
+                      settings.defaultModelSelection ??
+                      null,
+                    fallbackSelection:
+                      projectSettings.fallbackModelSelection ??
+                      settings.fallbackModelSelection ??
+                      null,
+                    providers,
+                    settings,
+                    projectId: resolvedProjectId,
+                    now: nowMs,
+                  }).selection ??
+                  pickFallbackProviderModel(
                     providers,
                     bot.defaultProviderInstanceId,
                     bot.defaultModel,
-                  ) ?? resolvedSelectionFromSettings)
-                : resolvedSelectionFromSettings);
+                  );
+              }
+            }
 
             const resolvedModelSelection =
               baseModelSelection !== null &&

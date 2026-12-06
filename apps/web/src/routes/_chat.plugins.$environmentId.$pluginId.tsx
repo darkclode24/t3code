@@ -1,7 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
-import { EnvironmentId, PluginId, type PluginIcon, type PluginPlacement } from "@t3tools/contracts";
+import { EnvironmentId, PluginId, type PluginPlacement } from "@t3tools/contracts";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import * as Schema from "effect/Schema";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
@@ -12,10 +12,9 @@ import {
   RotateCcwIcon,
   SettingsIcon,
   WrenchIcon,
-  type LucideProps,
 } from "lucide-react";
 
-import { PLUGIN_ICON_COMPONENTS } from "../components/plugins/pluginIcons";
+import { PluginIconGlyph } from "../components/plugins/pluginIcons";
 import {
   pluginInstanceKey,
   useEnvironmentPluginCatalog,
@@ -24,7 +23,7 @@ import {
   usePluginLayoutStore,
 } from "../components/plugins/pluginLayoutStore";
 import { PluginSandboxFrame } from "../components/plugins/PluginSandboxFrame";
-import { PluginStatusBadge } from "../components/plugins/PluginStatusBadge";
+import { PluginStatusBadgeForKey } from "../components/plugins/PluginStatusBadge";
 import { PluginStatusPills } from "../components/plugins/PluginStatusPills";
 import { usePluginCreatorBridge } from "../components/plugins/usePluginCreatorBridge";
 import { Button } from "../components/ui/button";
@@ -71,11 +70,6 @@ const PLACEMENT_LABEL_BY_VALUE: Readonly<Record<PluginPlacement, string>> = {
   sidebar: msg("Sidebar page"),
 };
 
-function PluginIconGlyph({ icon, ...props }: LucideProps & { readonly icon: PluginIcon }) {
-  const Icon = PLUGIN_ICON_COMPONENTS[icon] ?? PLUGIN_ICON_COMPONENTS.puzzle;
-  return <Icon {...props} />;
-}
-
 function SidebarPluginPage() {
   const params = Route.useParams();
   const gt = useGT();
@@ -101,9 +95,7 @@ function SidebarPluginPage() {
   const targetEnvId = validEnvironmentId ?? EnvironmentId.make("invalid");
   const targetPluginId = validPluginId ?? PluginId.make("invalid");
   const pluginKey = pluginInstanceKey(targetEnvId, targetPluginId);
-  const status = usePluginLayoutStore((s) =>
-    validEnvironmentId !== null && validPluginId !== null ? s.statusByKey[pluginKey] : undefined,
-  );
+  const activePluginKey = validEnvironmentId !== null && validPluginId !== null ? pluginKey : null;
   const bumpReloadNonce = usePluginLayoutStore((s) => s.bumpReloadNonce);
   const launchPluginCreator = usePluginCreatorBridge();
   const canMutate = useAtomValue(pluginEnvironment.upsert.permissionAtom(targetEnvId));
@@ -183,7 +175,7 @@ function SidebarPluginPage() {
                 </h1>
               </WorkspaceBreadcrumbItem>
             </WorkspaceBreadcrumb>
-            <PluginStatusBadge status={status} />
+            <PluginStatusBadgeForKey pluginKey={activePluginKey} />
           </div>
           <div className="flex shrink-0 items-center gap-1.5 [-webkit-app-region:no-drag]">
             <PluginStatusPills />

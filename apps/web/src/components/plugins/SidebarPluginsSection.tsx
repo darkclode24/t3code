@@ -1,14 +1,8 @@
 import { useAtomValue } from "@effect/atom-react";
-import type {
-  EnvironmentId,
-  EnvironmentMachineKind,
-  PluginIcon,
-  PluginSummary,
-} from "@t3tools/contracts";
+import type { EnvironmentId, EnvironmentMachineKind, PluginSummary } from "@t3tools/contracts";
 import { useLocation, useNavigate } from "@tanstack/react-router";
 import * as Schema from "effect/Schema";
 import { T, useGT } from "gt-react";
-import type { LucideProps } from "lucide-react";
 
 import { useLocalStorage } from "~/hooks/useLocalStorage";
 import { cn } from "~/lib/utils";
@@ -16,20 +10,11 @@ import { EnvironmentMachineIcon } from "../EnvironmentMachineIcon";
 import { CollapsibleSectionHeader } from "../ui/collapsible-section-header";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { useSidebarMobile } from "../ui/sidebar";
-import { PLUGIN_ICON_COMPONENTS } from "./pluginIcons";
-import {
-  pluginInstanceKey,
-  sidebarPluginsCatalogsAtom,
-  usePluginLayoutStore,
-} from "./pluginLayoutStore";
-import { PluginStatusBadge } from "./PluginStatusBadge";
+import { PluginIconGlyph } from "./pluginIcons";
+import { pluginInstanceKey, sidebarPluginsCatalogsAtom } from "./pluginLayoutStore";
+import { PluginStatusBadgeForKey } from "./PluginStatusBadge";
 
 const SIDEBAR_PLUGINS_EXPANDED_STORAGE_KEY = "t3code:sidebar-plugins-expanded:v1";
-
-function PluginIconGlyph({ icon, ...props }: LucideProps & { readonly icon: PluginIcon }) {
-  const Icon = PLUGIN_ICON_COMPONENTS[icon] ?? PLUGIN_ICON_COMPONENTS.puzzle;
-  return <Icon {...props} />;
-}
 
 function SidebarPluginRow(props: {
   readonly environmentId: EnvironmentId;
@@ -42,7 +27,6 @@ function SidebarPluginRow(props: {
   const navigate = useNavigate();
   const { isMobile, setOpenMobile } = useSidebarMobile();
   const key = pluginInstanceKey(props.environmentId, props.plugin.manifest.id);
-  const status = usePluginLayoutStore((s) => s.statusByKey[key]);
   const encodedPath = `/plugins/${encodeURIComponent(props.environmentId)}/${encodeURIComponent(props.plugin.manifest.id)}`;
   const rawPath = `/plugins/${props.environmentId}/${props.plugin.manifest.id}`;
   const isActive = props.activePathname === encodedPath || props.activePathname === rawPath;
@@ -79,7 +63,7 @@ function SidebarPluginRow(props: {
           className="size-4 shrink-0 text-icon-muted"
         />
         <span className="min-w-0 flex-1 truncate">{props.plugin.manifest.name}</span>
-        <PluginStatusBadge status={status} compact />
+        <PluginStatusBadgeForKey pluginKey={key} compact />
         {props.multiEnvironment ? (
           <SharedTooltipTrigger
             render={

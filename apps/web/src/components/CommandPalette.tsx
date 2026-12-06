@@ -67,42 +67,31 @@ import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import { useLocation, useNavigate, useRouter } from "@tanstack/react-router";
 import {
   ArrowLeftIcon,
-  BookOpenIcon,
   BotIcon as BotLucideIcon,
   BugIcon,
   ChartNoAxesColumnIcon,
   CheckIcon,
   ChevronRightIcon,
-  Code2Icon,
   CornerLeftUpIcon,
-  CpuIcon,
   FileSearchIcon,
-  FlaskConicalIcon,
   FolderGit2Icon,
   FolderIcon,
   FolderPlusIcon,
-  LayersIcon,
   MessageSquareDashedIcon,
   LinkIcon,
   MessageSquareIcon,
   PaletteIcon,
   PuzzleIcon,
   RotateCcwIcon,
-  SearchIcon,
   SettingsIcon,
-  ShieldIcon,
   MonitorIcon,
   PinIcon,
   PinOffIcon,
   PlugIcon,
   SquarePenIcon,
-  TerminalSquareIcon,
   TextSearchIcon,
   UserPlusIcon,
   WorkflowIcon,
-  WrenchIcon,
-  ZapIcon,
-  type LucideIcon,
 } from "lucide-react";
 import { openThreadFind } from "./chat/threadFindStore";
 import { dispatchPreviewAction } from "./preview/previewActionBus";
@@ -146,9 +135,8 @@ import { filesystemEnvironment, useFilesystemReadAccess } from "../state/filesys
 import { projectEnvironment } from "../state/projects";
 import { useEnvironmentQuery } from "../state/query";
 import { serverEnvironment } from "../state/server";
-import { botEnvironment } from "../state/bots";
+import { botEnvironment, botsEnvironmentIdsAtom } from "../state/bots";
 import { pluginEnvironment } from "../state/plugins";
-import { environmentPresentations, environmentSummaries } from "../state/presentation";
 import { threadEnvironment } from "../state/threads";
 import { readEnvironmentScope, useEnvironmentScope } from "~/state/session";
 import { sourceControlEnvironment } from "../state/sourceControl";
@@ -325,7 +313,8 @@ import { useThreadRouteTarget } from "../hooks/useThreadRouteTarget";
 import { threadRecentUse } from "@t3tools/shared/paletteSearch";
 import { SharedTooltipTrigger } from "./ui/shared-tooltip";
 import { resolveBotLaunchProjectId } from "./bots/botPresentation";
-import { getPluginIconComponent } from "./plugins/pluginIcons";
+import { BotIconGlyph } from "./bots/BotThreadBadge";
+import { PluginIconGlyph } from "./plugins/pluginIcons";
 import {
   allLivePluginCatalogEntriesAtom,
   livePluginsEnvironmentIdsAtom,
@@ -334,36 +323,13 @@ import {
   usePluginLayoutStore,
 } from "./plugins/pluginLayoutStore";
 
-const BOT_ICON_COMPONENTS: Readonly<Record<BotIcon, LucideIcon>> = {
-  bot: BotLucideIcon,
-  puzzle: PuzzleIcon,
-  code: Code2Icon,
-  terminal: TerminalSquareIcon,
-  search: SearchIcon,
-  shield: ShieldIcon,
-  wrench: WrenchIcon,
-  "book-open": BookOpenIcon,
-  "flask-conical": FlaskConicalIcon,
-  cpu: CpuIcon,
-  layers: LayersIcon,
-  zap: ZapIcon,
-};
-
 function renderBotIcon(icon: BotIcon): ReactNode {
-  const Icon = BOT_ICON_COMPONENTS[icon] ?? BotLucideIcon;
-  return <Icon className={ITEM_ICON_CLASS} />;
+  return <BotIconGlyph icon={icon} className={ITEM_ICON_CLASS} />;
 }
 
 function renderPluginIcon(icon: PluginIcon): ReactNode {
-  const Icon = getPluginIconComponent(icon);
-  return <Icon className={ITEM_ICON_CLASS} />;
+  return <PluginIconGlyph icon={icon} className={ITEM_ICON_CLASS} />;
 }
-
-const botsEnvironmentIdsAtom = Atom.make((get) => {
-  const connectedIds = get(environmentSummaries.connectedEnvironmentIdsAtom);
-  const configs = get(environmentPresentations.serverConfigsAtom);
-  return connectedIds.filter((id) => configs.get(id)?.environment.capabilities.bots === true);
-}).pipe(Atom.withLabel("command-palette:bots-environment-ids"));
 
 const allBotCatalogEntriesAtom = Atom.make((get) => {
   const capableIds = get(botsEnvironmentIdsAtom);

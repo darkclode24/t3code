@@ -218,6 +218,8 @@ export const POMODORO_STARTER_HTML = `<!doctype html>
 
   var state = normalizeState(window.t3Plugin.getState());
   var completingDeadline = null;
+  var lastStatusKey = "";
+  var tickTimerId = null;
 
   // Settle past-due running timers cleanly on mount without negative countdowns or stale toasts.
   if (state.status === "running" && state.endsAtMs !== null && state.endsAtMs <= Date.now()) {
@@ -240,6 +242,22 @@ export const POMODORO_STARTER_HTML = `<!doctype html>
     return Math.max(0, state.remainingMs);
   }
 
+  function syncTimer() {
+    var shouldTick = state.status === "running" && state.endsAtMs !== null;
+    if (shouldTick && tickTimerId === null) {
+      tickTimerId = setInterval(tick, 1000);
+    } else if (!shouldTick && tickTimerId !== null) {
+      clearInterval(tickTimerId);
+      tickTimerId = null;
+    }
+  }
+
+  function emitStatus(statusKey, payload) {
+    if (statusKey === lastStatusKey) return;
+    lastStatusKey = statusKey;
+    window.t3Plugin.setStatus(payload);
+  }
+
   function render() {
     var nowMs = Date.now();
     var remaining = effectiveRemainingMs(nowMs);
@@ -251,7 +269,7 @@ export const POMODORO_STARTER_HTML = `<!doctype html>
       phaseDot.className = "phase-dot running";
       toggleBtn.textContent = "Pause";
       subtitleEl.textContent = state.phase === "focus" ? "Stay on target" : "Take a breather";
-      window.t3Plugin.setStatus({
+      emitStatus("running:" + state.phase + ":" + state.endsAtMs, {
         text: LABELS[state.phase],
         until: state.endsAtMs,
         tone: state.phase === "focus" ? "accent" : "success"
@@ -260,7 +278,7 @@ export const POMODORO_STARTER_HTML = `<!doctype html>
       phaseDot.className = "phase-dot";
       toggleBtn.textContent = "Resume";
       subtitleEl.textContent = "Paused";
-      window.t3Plugin.setStatus({
+      emitStatus("paused:" + state.phase, {
         text: LABELS[state.phase] + " paused",
         tone: "neutral"
       });
@@ -268,8 +286,9 @@ export const POMODORO_STARTER_HTML = `<!doctype html>
       phaseDot.className = "phase-dot";
       toggleBtn.textContent = "Start";
       subtitleEl.textContent = state.phase === "focus" ? "Ready to focus" : "Ready for break";
-      window.t3Plugin.setStatus(null);
+      emitStatus("idle", null);
     }
+    syncTimer();
   }
 
   async function commitState(nextState) {
@@ -382,11 +401,10 @@ export const POMODORO_STARTER_HTML = `<!doctype html>
   });
 
   document.addEventListener("visibilitychange", function () {
-    if (!document.hidden) tick();
+    if (!document.hidden && state.status === "running") tick();
   });
 
   render();
-  setInterval(tick, 1000);
 })();
 </script>
 </body>

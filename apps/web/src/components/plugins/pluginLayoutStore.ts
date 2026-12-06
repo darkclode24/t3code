@@ -12,7 +12,6 @@ import {
   type PluginRuntimeStatus,
 } from "@t3tools/shared/pluginSandbox";
 import { useMatches } from "@tanstack/react-router";
-import * as Option from "effect/Option";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { create } from "zustand";
@@ -409,21 +408,54 @@ export const usePluginLayoutStore = create<PluginLayoutStoreState>()(
 const tickerListeners = new Set<() => void>();
 let tickerNowMs = Date.now();
 let tickerIntervalId: ReturnType<typeof setInterval> | null = null;
+let tickerVisibilityBound = false;
+
+const noopSubscribe = () => () => undefined;
+
+function emitTickerTick(): void {
+  tickerNowMs = Date.now();
+  for (const cb of tickerListeners) cb();
+}
+
+function startTickerInterval(): void {
+  if (tickerIntervalId !== null || tickerListeners.size === 0) return;
+  if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+  tickerNowMs = Date.now();
+  tickerIntervalId = setInterval(emitTickerTick, 1_000);
+}
+
+function stopTickerInterval(): void {
+  if (tickerIntervalId !== null) {
+    clearInterval(tickerIntervalId);
+    tickerIntervalId = null;
+  }
+}
+
+function handleTickerVisibilityChange(): void {
+  if (typeof document === "undefined") return;
+  if (document.visibilityState === "hidden") {
+    stopTickerInterval();
+  } else if (tickerListeners.size > 0) {
+    emitTickerTick();
+    startTickerInterval();
+  }
+}
 
 function subscribeSharedTicker(listener: () => void): () => void {
   tickerListeners.add(listener);
-  if (tickerIntervalId === null) {
-    tickerNowMs = Date.now();
-    tickerIntervalId = setInterval(() => {
-      tickerNowMs = Date.now();
-      for (const cb of tickerListeners) cb();
-    }, 1_000);
+  if (typeof document !== "undefined" && !tickerVisibilityBound) {
+    tickerVisibilityBound = true;
+    document.addEventListener("visibilitychange", handleTickerVisibilityChange);
   }
+  startTickerInterval();
   return () => {
     tickerListeners.delete(listener);
-    if (tickerListeners.size === 0 && tickerIntervalId !== null) {
-      clearInterval(tickerIntervalId);
-      tickerIntervalId = null;
+    if (tickerListeners.size === 0) {
+      stopTickerInterval();
+      if (typeof document !== "undefined" && tickerVisibilityBound) {
+        tickerVisibilityBound = false;
+        document.removeEventListener("visibilitychange", handleTickerVisibilityChange);
+      }
     }
   };
 }
@@ -435,10 +467,11 @@ function getSharedTickerSnapshot(): number {
 export function usePluginCountdownTick(active: boolean): number {
   // Subscribe only while at least one visible status badge uses a countdown deadline.
   const [fallbackNow] = useState(() => Date.now());
+  const getFallback = () => fallbackNow;
   return useSyncExternalStore(
-    active ? subscribeSharedTicker : () => () => undefined,
-    active ? getSharedTickerSnapshot : () => fallbackNow,
-    () => fallbackNow,
+    active ? subscribeSharedTicker : noopSubscribe,
+    active ? getSharedTickerSnapshot : getFallback,
+    getFallback,
   );
 }
 
@@ -614,17 +647,4 @@ export function useStatusPopoverEscapeHandler(active: boolean) {
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [active, setStatusPopoverOpenKey]);
-}
-
-export function getEnvironmentSnapshotMeta(
-  environments: ReadonlyArray<{
-    readonly environmentId: EnvironmentId;
-    readonly result: AsyncResult.AsyncResult<PluginCatalogSnapshot, unknown>;
-  }>,
-  environmentId: EnvironmentId,
-): Option.Option<PluginCatalogSnapshot> {
-  const entry = environments.find((candidate) => candidate.environmentId === environmentId);
-  if (!entry) return Option.none();
-  const data = AsyncResult.getOrElse(entry.result, () => null);
-  return data ? Option.some(data) : Option.none();
 }

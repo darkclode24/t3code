@@ -4,7 +4,6 @@ import type { Atom } from "effect/reactivity";
 import type { EnvironmentRegistry } from "../connection/registry.ts";
 import {
   createEnvironmentRpcCommand,
-  createEnvironmentRpcQueryAtomFamily,
   createEnvironmentRpcSubscriptionAtomFamily,
 } from "./runtime.ts";
 
@@ -15,10 +14,6 @@ export function createBotEnvironmentAtoms<R, E>(
     catalog: createEnvironmentRpcSubscriptionAtomFamily(runtime, {
       label: "environment-data:bots:catalog",
       tag: WS_METHODS.botsSubscribe,
-    }),
-    definitionQuery: createEnvironmentRpcQueryAtomFamily(runtime, {
-      label: "environment-data:bots:read",
-      tag: WS_METHODS.botsRead,
     }),
     read: createEnvironmentRpcCommand(runtime, {
       label: "environment-command:bots:read",

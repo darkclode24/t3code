@@ -6,6 +6,7 @@ import { useGT } from "gt-react";
 import { ChevronDownIcon, ChevronUpIcon, GripVerticalIcon, XIcon } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
+import { useStableCallback } from "~/hooks/useStableCallback";
 import { observeResize } from "~/lib/observeResize";
 import { cn } from "~/lib/utils";
 import { useNativeTitlebarHeight } from "~/lib/windowControlsOverlay";
@@ -23,7 +24,7 @@ import {
   usePluginLayoutStore,
 } from "./pluginLayoutStore";
 import { PluginSandboxFrame } from "./PluginSandboxFrame";
-import { PluginStatusBadge } from "./PluginStatusBadge";
+import { PluginStatusBadgeForKey } from "./PluginStatusBadge";
 
 const WIDGET_HEADER_HEIGHT = 32;
 const VIEWPORT_MARGIN = 8;
@@ -217,7 +218,6 @@ function FloatingWidgetCard(props: {
   const gt = useGT();
   const key = pluginInstanceKey(props.environmentId, props.plugin.manifest.id);
   const savedLayout = usePluginLayoutStore((s) => s.floatingByKey[key]);
-  const status = usePluginLayoutStore((s) => s.statusByKey[key]);
   const setPosition = usePluginLayoutStore((s) => s.setFloatingPosition);
   const setDocked = usePluginLayoutStore((s) => s.setFloatingDocked);
   const reorderDocked = usePluginLayoutStore((s) => s.reorderDockedFloating);
@@ -369,28 +369,29 @@ function FloatingWidgetCard(props: {
     setSize(key, next.width, next.height, props.plugin.manifest.defaultSize);
   };
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- cancels active drag/resize session cleanly if window loses focus
-  useEffect(() => {
-    const cancelSessions = () => {
-      if (dragSessionRef.current !== null && dragOffset !== null) {
-        commitDrag(dragOffset.dx, dragOffset.dy);
-      } else {
-        dragSessionRef.current = null;
-        setDragOffset(null);
-        props.onDragPreviewChange(null);
-      }
-      if (resizeSessionRef.current !== null && resizeDelta !== null) {
-        commitResize(resizeDelta.dw, resizeDelta.dh);
-      } else {
-        resizeSessionRef.current = null;
-        setResizeDelta(null);
-      }
-    };
-    window.addEventListener("blur", cancelSessions);
-    return () => window.removeEventListener("blur", cancelSessions);
+  const isInteracting = isDragging || resizeDelta !== null;
+  const cancelSessions = useStableCallback(() => {
+    if (dragSessionRef.current !== null && dragOffset !== null) {
+      commitDrag(dragOffset.dx, dragOffset.dy);
+    } else {
+      dragSessionRef.current = null;
+      setDragOffset(null);
+      props.onDragPreviewChange(null);
+    }
+    if (resizeSessionRef.current !== null && resizeDelta !== null) {
+      commitResize(resizeDelta.dw, resizeDelta.dh);
+    } else {
+      resizeSessionRef.current = null;
+      setResizeDelta(null);
+    }
   });
 
-  const isInteracting = isDragging || resizeDelta !== null;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- cancels active drag/resize session cleanly if window loses focus
+  useEffect(() => {
+    if (!isInteracting) return;
+    window.addEventListener("blur", cancelSessions);
+    return () => window.removeEventListener("blur", cancelSessions);
+  }, [cancelSessions, isInteracting]);
 
   const handleCloseWidget = async () => {
     const res = await upsertPlugin({
@@ -474,14 +475,16 @@ function FloatingWidgetCard(props: {
             originY: resolved.y,
           };
           setDragOffset({ dx: 0, dy: 0 });
-          props.onDragPreviewChange({
-            key,
-            fromDocked: resolved.docked,
-            x: resolved.x,
-            y: resolved.y,
-            width: resolved.width,
-            outerHeight,
-          });
+          if (props.rightColumnAnchor !== null) {
+            props.onDragPreviewChange({
+              key,
+              fromDocked: resolved.docked,
+              x: resolved.x,
+              y: resolved.y,
+              width: resolved.width,
+              outerHeight,
+            });
+          }
         }}
         onPointerMove={(event) => {
           const session = dragSessionRef.current;
@@ -489,14 +492,16 @@ function FloatingWidgetCard(props: {
           const dx = event.clientX - session.startClientX;
           const dy = event.clientY - session.startClientY;
           setDragOffset({ dx, dy });
-          props.onDragPreviewChange({
-            key,
-            fromDocked: resolved.docked,
-            x: session.originX + dx,
-            y: session.originY + dy,
-            width: resolved.width,
-            outerHeight,
-          });
+          if (props.rightColumnAnchor !== null) {
+            props.onDragPreviewChange({
+              key,
+              fromDocked: resolved.docked,
+              x: session.originX + dx,
+              y: session.originY + dy,
+              width: resolved.width,
+              outerHeight,
+            });
+          }
         }}
         onPointerUp={(event) => {
           const session = dragSessionRef.current;
@@ -518,7 +523,7 @@ function FloatingWidgetCard(props: {
         <span className="min-w-0 flex-1 truncate text-xs font-medium text-foreground">
           {props.plugin.manifest.name}
         </span>
-        <PluginStatusBadge status={status} className="max-w-28 shrink" />
+        <PluginStatusBadgeForKey pluginKey={key} className="max-w-28 shrink" />
         <Button
           size="icon-xs"
           variant="ghost"
@@ -648,12 +653,19 @@ export function PluginFloatingWidgets(props: {
       : { width: window.innerWidth, height: window.innerHeight },
   );
 
+  const hasPlugins = props.plugins.length > 0;
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tracks viewport resizes to keep floating plugin widgets within bounds
   useEffect(() => {
-    if (typeof document === "undefined") return;
-    const update = () => setViewport({ width: window.innerWidth, height: window.innerHeight });
+    if (!hasPlugins || typeof document === "undefined") return;
+    const update = () =>
+      setViewport((prev) =>
+        prev.width === window.innerWidth && prev.height === window.innerHeight
+          ? prev
+          : { width: window.innerWidth, height: window.innerHeight },
+      );
+    update();
     return observeResize(document.documentElement, update);
-  }, []);
+  }, [hasPlugins]);
 
   if (props.plugins.length === 0) return null;
 

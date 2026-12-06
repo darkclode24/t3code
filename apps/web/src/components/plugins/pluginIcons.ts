@@ -20,9 +20,10 @@ import {
   WrenchIcon,
   ZapIcon,
   type LucideIcon,
+  type LucideProps,
 } from "lucide-react";
 
-export const PLUGIN_ICON_COMPONENTS: Readonly<Record<PluginIcon, LucideIcon>> = {
+const PLUGIN_ICON_COMPONENTS: Readonly<Record<PluginIcon, LucideIcon>> = {
   puzzle: PuzzleIcon,
   timer: TimerIcon,
   clock: ClockIcon,
@@ -43,48 +44,6 @@ export const PLUGIN_ICON_COMPONENTS: Readonly<Record<PluginIcon, LucideIcon>> = 
   zap: ZapIcon,
 };
 
-export function getPluginIconComponent(icon: PluginIcon): LucideIcon {
-  return PLUGIN_ICON_COMPONENTS[icon] ?? PuzzleIcon;
-}
-
-export function PluginIconGlyph(props: { readonly icon: PluginIcon; readonly className?: string }) {
-  const iconProps = props.className ? { className: props.className } : undefined;
-  switch (props.icon) {
-    case "puzzle":
-      return createElement(PuzzleIcon, iconProps);
-    case "timer":
-      return createElement(TimerIcon, iconProps);
-    case "clock":
-      return createElement(ClockIcon, iconProps);
-    case "gauge":
-      return createElement(GaugeIcon, iconProps);
-    case "activity":
-      return createElement(ActivityIcon, iconProps);
-    case "terminal":
-      return createElement(TerminalSquareIcon, iconProps);
-    case "code":
-      return createElement(Code2Icon, iconProps);
-    case "layers":
-      return createElement(LayersIcon, iconProps);
-    case "wrench":
-      return createElement(WrenchIcon, iconProps);
-    case "check-square":
-      return createElement(CheckSquareIcon, iconProps);
-    case "calendar":
-      return createElement(CalendarIcon, iconProps);
-    case "file-text":
-      return createElement(FileTextIcon, iconProps);
-    case "compass":
-      return createElement(CompassIcon, iconProps);
-    case "cpu":
-      return createElement(CpuIcon, iconProps);
-    case "globe":
-      return createElement(Globe2Icon, iconProps);
-    case "bookmark":
-      return createElement(BookmarkIcon, iconProps);
-    case "bell":
-      return createElement(BellIcon, iconProps);
-    case "zap":
-      return createElement(ZapIcon, iconProps);
-  }
+export function PluginIconGlyph({ icon, ...props }: LucideProps & { readonly icon: PluginIcon }) {
+  return createElement(PLUGIN_ICON_COMPONENTS[icon] ?? PuzzleIcon, props);
 }

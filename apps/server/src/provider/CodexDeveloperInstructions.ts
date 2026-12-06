@@ -14,29 +14,48 @@ export const CODEX_ADDITIONAL_CONTEXT_VALUE_MAX_BYTES = 4_000;
 /** Leave headroom under Codex's per-entry cap so wrapper overhead never triggers truncation. */
 export const CODEX_BOT_INSTRUCTION_CHUNK_MAX_BYTES = 3_900;
 
-const utf8Encoder = new TextEncoder();
-
 function utf8Bytes(value: string): number {
-  return utf8Encoder.encode(value).byteLength;
+  return Buffer.byteLength(value, "utf8");
 }
 
 function splitLongTextByUtf8Bytes(text: string, maxBytes: number): ReadonlyArray<string> {
-  if (utf8Bytes(text) <= maxBytes) return [text];
-  const chunks: Array<string> = [];
-  let current = "";
-  let currentBytes = 0;
-  for (const ch of text) {
-    const chBytes = utf8Bytes(ch);
-    if (current.length > 0 && currentBytes + chBytes > maxBytes) {
-      chunks.push(current);
-      current = ch;
-      currentBytes = chBytes;
-    } else {
-      current += ch;
-      currentBytes += chBytes;
-    }
+  if (text.length * 3 <= maxBytes || (text.length <= maxBytes && utf8Bytes(text) <= maxBytes)) {
+    return [text];
   }
-  if (current.length > 0) chunks.push(current);
+  const chunks: Array<string> = [];
+  let chunkStart = 0;
+  let currentBytes = 0;
+  for (let i = 0; i < text.length;) {
+    const code = text.charCodeAt(i);
+    let cpLen = 1;
+    let cpBytes: number;
+    if (code <= 0x7f) {
+      cpBytes = 1;
+    } else if (code <= 0x7ff) {
+      cpBytes = 2;
+    } else if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < text.length ? text.charCodeAt(i + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        cpLen = 2;
+        cpBytes = 4;
+      } else {
+        cpBytes = 3;
+      }
+    } else {
+      cpBytes = 3;
+    }
+    if (i > chunkStart && currentBytes + cpBytes > maxBytes) {
+      chunks.push(text.slice(chunkStart, i));
+      chunkStart = i;
+      currentBytes = cpBytes;
+    } else {
+      currentBytes += cpBytes;
+    }
+    i += cpLen;
+  }
+  if (chunkStart < text.length) {
+    chunks.push(text.slice(chunkStart));
+  }
   return chunks;
 }
 
@@ -46,9 +65,17 @@ function splitSegmentIntoMaxBytes(
   maxBytes: number,
   fallbackSplit: (piece: string, limit: number) => ReadonlyArray<string>,
 ): ReadonlyArray<string> {
-  if (utf8Bytes(segment) <= maxBytes) return [segment];
+  if (
+    segment.length * 3 <= maxBytes ||
+    (segment.length <= maxBytes && utf8Bytes(segment) <= maxBytes)
+  ) {
+    return [segment];
+  }
   const parts = segment.split(separator);
-  const sepBytes = utf8Bytes(separator);
+  if (parts.length === 1) {
+    return fallbackSplit(segment, maxBytes);
+  }
+  const sepBytes = separator.length;
   const chunks: Array<string> = [];
   let current = "";
   let currentBytes = 0;

@@ -85,7 +85,7 @@ export const layer = McpToolAccess.toLayer(BotsToolkit, {
             });
           }
           const created = yield* botsCatalog
-            .createGuarded(
+            .create(
               {
                 id: params.botId,
                 name: params.name,
@@ -115,7 +115,7 @@ export const layer = McpToolAccess.toLayer(BotsToolkit, {
         }
 
         const updated = yield* botsCatalog
-          .updateGuarded(
+          .update(
             {
               id: params.botId,
               ...(params.name === undefined ? {} : { name: params.name }),

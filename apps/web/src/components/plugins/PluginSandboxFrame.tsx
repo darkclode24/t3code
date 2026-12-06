@@ -37,10 +37,18 @@ const TOAST_COOLDOWN_MS = 10_000;
 const ERROR_REPORT_COOLDOWN_MS = 10_000;
 const DEFAULT_HEARTBEAT_TIMEOUT_MS = 10_000;
 const HEARTBEAT_PING_INTERVAL_MS = 2_500;
+const COOLDOWN_MAP_PRUNE_THRESHOLD = 128;
 
 const lastToastAtByPlugin = new Map<string, number>();
 const lastToastSignatureAt = new Map<string, number>();
 const lastErrorReportedAtByVersion = new Map<string, number>();
+
+function pruneStaleCooldowns(map: Map<string, number>, cutoff: number): void {
+  if (map.size < COOLDOWN_MAP_PRUNE_THRESHOLD) return;
+  for (const [key, ts] of map) {
+    if (ts < cutoff) map.delete(key);
+  }
+}
 
 function showPluginToastRateLimited(options: {
   readonly scopeKey: string;
@@ -57,6 +65,8 @@ function showPluginToastRateLimited(options: {
   const lastSignature = lastToastSignatureAt.get(dedupKey) ?? 0;
   if (now - lastSignature < TOAST_COOLDOWN_MS) return;
 
+  pruneStaleCooldowns(lastToastAtByPlugin, now - TOAST_COOLDOWN_MS);
+  pruneStaleCooldowns(lastToastSignatureAt, now - TOAST_COOLDOWN_MS);
   lastToastAtByPlugin.set(options.scopeKey, now);
   lastToastSignatureAt.set(dedupKey, now);
   toastManager.add({
@@ -142,6 +152,34 @@ interface MountedDocumentSnapshot {
   readonly proofNonce: string;
   readonly initialState: PluginStateBlob;
   readonly initialRevision: number;
+  readonly initialTheme: ReturnType<typeof useHtmlRenderTheme>;
+}
+
+function buildMountedDocumentSnapshot(input: {
+  readonly key: string;
+  readonly html: string;
+  readonly initialState: PluginStateBlob;
+  readonly initialRevision: number;
+  readonly placement: PluginPlacement;
+  readonly theme: ReturnType<typeof useHtmlRenderTheme>;
+}): MountedDocumentSnapshot {
+  const proofNonce = randomUUID();
+  const compiledDoc = composePluginDocument({
+    html: input.html,
+    proofNonce,
+    initialState: input.initialState,
+    stateRevision: input.initialRevision,
+    placement: input.placement,
+    theme: input.theme,
+  });
+  return {
+    key: input.key,
+    compiledDoc,
+    proofNonce,
+    initialState: input.initialState,
+    initialRevision: input.initialRevision,
+    initialTheme: input.theme,
+  };
 }
 
 export function PluginSandboxFrame(props: {
@@ -211,7 +249,17 @@ function PluginSandboxFrameInner(props: {
     }),
   );
 
-  const [mountedDoc, setMountedDoc] = useState<MountedDocumentSnapshot | null>(null);
+  const [mountedDoc, setMountedDoc] = useState<MountedDocumentSnapshot | null>(() => {
+    if (bundleQuery.data === null || initialStateQuery.data === null) return null;
+    return buildMountedDocumentSnapshot({
+      key: `${props.plugin.manifest.installationId}:${props.plugin.manifest.version}`,
+      html: bundleQuery.data.html,
+      initialState: initialStateQuery.data.state,
+      initialRevision: initialStateQuery.data.revision,
+      placement: props.placement,
+      theme,
+    });
+  });
   const [runtimeError, setRuntimeError] = useState<string | null>(null);
   const [unresponsive, setUnresponsive] = useState(false);
   const frameRef = useRef<HTMLIFrameElement | null>(null);
@@ -222,6 +270,7 @@ function PluginSandboxFrameInner(props: {
   const latestRevisionRef = useRef(0);
   const writeChainRef = useRef<Promise<void>>(Promise.resolve());
   const latestThemeRef = useRef(theme);
+  const sentThemeRef = useRef(mountedDoc?.initialTheme ?? theme);
   const lastAliveAtRef = useRef(0);
   const heartbeatSeqRef = useRef(0);
 
@@ -234,24 +283,27 @@ function PluginSandboxFrameInner(props: {
     },
   });
 
-  if (mountedDoc === null && bundleQuery.data !== null && initialStateQuery.data !== null) {
-    const proofNonce = randomUUID();
-    const compiledDoc = composePluginDocument({
-      html: bundleQuery.data.html,
-      proofNonce,
-      initialState: initialStateQuery.data.state,
-      stateRevision: initialStateQuery.data.revision,
-      placement: props.placement,
-      theme,
-    });
-    setMountedDoc({
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- freezes the first loaded bundle+state into one immutable srcDoc snapshot without mutating state during render
+  useEffect(() => {
+    if (mountedDoc !== null || bundleQuery.data === null || initialStateQuery.data === null) return;
+    const nextSnapshot = buildMountedDocumentSnapshot({
       key: `${props.plugin.manifest.installationId}:${props.plugin.manifest.version}`,
-      compiledDoc,
-      proofNonce,
+      html: bundleQuery.data.html,
       initialState: initialStateQuery.data.state,
       initialRevision: initialStateQuery.data.revision,
+      placement: props.placement,
+      theme: latestThemeRef.current,
     });
-  }
+    sentThemeRef.current = nextSnapshot.initialTheme;
+    setMountedDoc(nextSnapshot);
+  }, [
+    bundleQuery.data,
+    initialStateQuery.data,
+    mountedDoc,
+    props.placement,
+    props.plugin.manifest.installationId,
+    props.plugin.manifest.version,
+  ]);
 
   const postToIframe = useStableCallback((message: PluginBridgeOutboundMessage) => {
     if (!bridgeReadyRef.current || linkRef.current === null) return;
@@ -265,6 +317,7 @@ function PluginSandboxFrameInner(props: {
     if (now - (lastErrorReportedAtByVersion.get(cooldownKey) ?? 0) < ERROR_REPORT_COOLDOWN_MS) {
       return;
     }
+    pruneStaleCooldowns(lastErrorReportedAtByVersion, now - ERROR_REPORT_COOLDOWN_MS);
     lastErrorReportedAtByVersion.set(cooldownKey, now);
     void reportErrorCmd({
       environmentId: props.environmentId,
@@ -353,11 +406,14 @@ function PluginSandboxFrameInner(props: {
         switch (message.type) {
           case "ready":
             bridgeReadyRef.current = true;
-            link.post({
-              t3Plugin: 1,
-              type: "theme",
-              theme: latestThemeRef.current,
-            } satisfies PluginBridgeOutboundMessage);
+            if (latestThemeRef.current !== sentThemeRef.current) {
+              sentThemeRef.current = latestThemeRef.current;
+              link.post({
+                t3Plugin: 1,
+                type: "theme",
+                theme: latestThemeRef.current,
+              } satisfies PluginBridgeOutboundMessage);
+            }
             if (latestRevisionRef.current !== mountedDoc.initialRevision) {
               link.post({
                 t3Plugin: 1,
@@ -487,6 +543,8 @@ function PluginSandboxFrameInner(props: {
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- syncs live theme changes into the running sandboxed iframe without reload
   useEffect(() => {
     latestThemeRef.current = theme;
+    if (theme === sentThemeRef.current || !bridgeReadyRef.current) return;
+    sentThemeRef.current = theme;
     postToIframe({ t3Plugin: 1, type: "theme", theme });
   }, [postToIframe, theme]);
 

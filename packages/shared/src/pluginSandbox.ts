@@ -95,28 +95,41 @@ export interface ComposePluginDocumentInput {
   readonly theme: HtmlRenderTheme;
 }
 
+const INLINE_JSON_ESCAPE_PATTERN = /[<>&\u2028\u2029]/g;
+const INLINE_JSON_ESCAPES: Readonly<Record<string, string>> = {
+  "<": "\\u003c",
+  ">": "\\u003e",
+  "&": "\\u0026",
+  "\u2028": "\\u2028",
+  "\u2029": "\\u2029",
+};
+const LEADING_DOCTYPE_PATTERN = /^\s*<!doctype[^>]*>/i;
+const CSS_VAR_NAME_PATTERN = /^--[a-z0-9-]+$/i;
+const CSS_VAR_UNSAFE_PATTERN = /[;{}<>]/g;
+
 function safeInlineJson(value: unknown): string {
-  return JSON.stringify(value)
-    .replace(/</g, "\\u003c")
-    .replace(/>/g, "\\u003e")
-    .replace(/&/g, "\\u0026")
-    .replace(/\u2028/g, "\\u2028")
-    .replace(/\u2029/g, "\\u2029");
+  const json = JSON.stringify(value);
+  return json.replace(INLINE_JSON_ESCAPE_PATTERN, (ch) => INLINE_JSON_ESCAPES[ch] ?? ch);
 }
 
-function normalizeDoctype(html: string): string {
-  const withoutBom = html.replace(/^\uFEFF/, "");
-  if (/^\s*<!doctype[^>]*>/i.test(withoutBom)) {
-    return withoutBom.replace(/^\s*<!doctype[^>]*>/i, "<!doctype html>");
+function stripLeadingBomAndDoctype(html: string): string {
+  const start = html.charCodeAt(0) === 0xfeff ? 1 : 0;
+  // Doctypes sit at the start of the document; scan a bounded prefix to avoid copying 256 KiB HTML.
+  const head = html.slice(start, start + 512);
+  const match = LEADING_DOCTYPE_PATTERN.exec(head);
+  if (match) {
+    return html.slice(start + match[0].length);
   }
-  return `<!doctype html>${withoutBom}`;
+  return start === 0 ? html : html.slice(start);
 }
 
 export function buildPluginThemeCss(theme: HtmlRenderTheme): string {
-  const declarations = Object.entries(theme.variables)
-    .filter(([name]) => /^--[a-z0-9-]+$/i.test(name))
-    .map(([name, value]) => `${name}:${String(value).replace(/[;{}<>]/g, "")};`)
-    .join("");
+  let declarations = "";
+  for (const [name, value] of Object.entries(theme.variables)) {
+    if (CSS_VAR_NAME_PATTERN.test(name)) {
+      declarations += `${name}:${String(value).replace(CSS_VAR_UNSAFE_PATTERN, "")};`;
+    }
+  }
   return (
     `:root{color-scheme:${theme.appearance === "light" ? "light" : "dark"};${declarations}}` +
     "html,body{margin:0;background:var(--background);color:var(--foreground);font-family:var(--font-sans);-webkit-font-smoothing:antialiased;}"
@@ -352,28 +365,20 @@ host.postMessage({t3Plugin:1,type:"ready"},"*");
 }
 
 export function composePluginDocument(input: ComposePluginDocumentInput): string {
-  const normalized = normalizeDoctype(input.html);
-  const withCsp = injectMcpAppCsp(normalized, undefined);
-  const withBootstrap = injectMcpAppDocumentBootstrap(withCsp, input.proofNonce);
-
-  const injection = [
-    `<style id="t3-plugin-theme">${buildPluginThemeCss(input.theme)}</style>`,
-    buildPluginSdkScript({
-      initialState: input.initialState,
-      stateRevision: input.stateRevision,
-      placement: input.placement,
-      theme: input.theme,
-    }),
-  ].join("");
-
-  const prefixPattern =
-    /^(?:<!doctype\s+html>\s*(?:<meta\s+http-equiv="Content-Security-Policy"\s+content="[^"]*">\s*)?<script>[\s\S]*?<\/script>)/i;
-  const match = prefixPattern.exec(withBootstrap);
-  if (match) {
-    const insertAt = match[0].length;
-    return `${withBootstrap.slice(0, insertAt)}${injection}${withBootstrap.slice(insertAt)}`;
-  }
-  return `${injection}${withBootstrap}`;
+  const bodyHtml = stripLeadingBomAndDoctype(input.html);
+  // Build CSP + document bootstrap on the 15-byte doctype prefix instead of scanning/copying 256 KiB HTML repeatedly.
+  const bootstrapPrefix = injectMcpAppDocumentBootstrap(
+    injectMcpAppCsp("<!doctype html>", undefined),
+    input.proofNonce,
+  );
+  const themeStyle = `<style id="t3-plugin-theme">${buildPluginThemeCss(input.theme)}</style>`;
+  const sdkScript = buildPluginSdkScript({
+    initialState: input.initialState,
+    stateRevision: input.stateRevision,
+    placement: input.placement,
+    theme: input.theme,
+  });
+  return `${bootstrapPrefix}${themeStyle}${sdkScript}${bodyHtml}`;
 }
 
 const VALID_TOAST_TYPES = new Set(["info", "success", "warning", "error"]);

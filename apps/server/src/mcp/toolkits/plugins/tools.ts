@@ -37,8 +37,8 @@ const PluginTool = Tool.make("t3_plugin", {
   parameters: Schema.Struct({
     action: PluginToolAction,
     pluginId: Schema.optionalKey(PluginId),
-    name: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(120))),
-    description: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(400))),
+    name: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(64))),
+    description: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(256))),
     placement: Schema.optionalKey(PluginPlacement),
     icon: Schema.optionalKey(PluginIcon),
     defaultSize: Schema.optionalKey(PluginDefaultSize),

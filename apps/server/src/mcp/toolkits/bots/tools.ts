@@ -34,8 +34,8 @@ const BotTool = Tool.make("t3_bot", {
   parameters: Schema.Struct({
     action: BotToolAction,
     botId: Schema.optionalKey(BotId),
-    name: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(120))),
-    description: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(400))),
+    name: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(48))),
+    description: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(200))),
     icon: Schema.optionalKey(BotIcon),
     color: Schema.optionalKey(BotColor),
     instructions: Schema.optionalKey(Schema.String),

@@ -12,10 +12,38 @@ const PLUGIN_DEFAULT_WIDTH_MAX = 900;
 const PLUGIN_DEFAULT_HEIGHT_MIN = 160;
 const PLUGIN_DEFAULT_HEIGHT_MAX = 800;
 
-const utf8Encoder = new TextEncoder();
+const nodeBufferCtor = (
+  globalThis as {
+    readonly Buffer?: { readonly byteLength?: (input: string, encoding: string) => number };
+  }
+).Buffer;
+const nodeUtf8ByteLength =
+  typeof nodeBufferCtor?.byteLength === "function" ? nodeBufferCtor.byteLength : null;
 
 export function pluginUtf8ByteLength(value: string): number {
-  return utf8Encoder.encode(value).byteLength;
+  if (nodeUtf8ByteLength !== null) {
+    return nodeUtf8ByteLength(value, "utf8");
+  }
+  let bytes = 0;
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x7f) {
+      bytes += 1;
+    } else if (code <= 0x7ff) {
+      bytes += 2;
+    } else if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < value.length ? value.charCodeAt(i + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        bytes += 4;
+        i += 1;
+      } else {
+        bytes += 3;
+      }
+    } else {
+      bytes += 3;
+    }
+  }
+  return bytes;
 }
 
 export const PluginId = Schema.String.check(Schema.isPattern(PLUGIN_ID_PATTERN)).pipe(
@@ -70,7 +98,9 @@ export type PluginDefaultSize = typeof PluginDefaultSize.Type;
 export const PluginHtml = Schema.String.check(
   Schema.makeFilter(
     (value: string) =>
-      pluginUtf8ByteLength(value) <= PLUGIN_HTML_MAX_BYTES ||
+      value.length * 3 <= PLUGIN_HTML_MAX_BYTES ||
+      (value.length <= PLUGIN_HTML_MAX_BYTES &&
+        pluginUtf8ByteLength(value) <= PLUGIN_HTML_MAX_BYTES) ||
       `Plugin HTML exceeds ${PLUGIN_HTML_MAX_BYTES} bytes.`,
   ),
 );

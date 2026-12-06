@@ -24,10 +24,10 @@ import { useShownThreadRouteTarget } from "~/hooks/useShownThreadRouteTarget";
 import { useStableCallback } from "~/hooks/useStableCallback";
 import { m } from "~/i18n/messages";
 import { cn, randomUUID } from "~/lib/utils";
-import { botEnvironment } from "~/state/bots";
+import { botEnvironment, botsEnvironmentIdsAtom } from "~/state/bots";
 import { readProjects, useQuietThreadShell } from "~/state/entities";
 import { usePrimaryEnvironmentId } from "~/state/environments";
-import { environmentPresentations, environmentSummaries } from "~/state/presentation";
+import { environmentSummaries } from "~/state/presentation";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { buildThreadRouteParams } from "~/threadRoutes";
 import { EnvironmentMachineIcon } from "../EnvironmentMachineIcon";
@@ -42,12 +42,6 @@ import { getBotColorStyle, resolveBotLaunchProjectId } from "./botPresentation";
 import { BotIconGlyph } from "./BotThreadBadge";
 
 const SIDEBAR_BOTS_EXPANDED_STORAGE_KEY = "t3code:sidebar-bots-expanded:v1";
-
-const botsEnvironmentIdsAtom = Atom.make((get) => {
-  const connectedIds = get(environmentSummaries.connectedEnvironmentIdsAtom);
-  const configs = get(environmentPresentations.serverConfigsAtom);
-  return connectedIds.filter((id) => configs.get(id)?.environment.capabilities.bots === true);
-}).pipe(Atom.withLabel("web-bots:capable-environment-ids"));
 
 const sidebarBotsCatalogsAtom = Atom.make((get) => {
   const capableIds = get(botsEnvironmentIdsAtom);

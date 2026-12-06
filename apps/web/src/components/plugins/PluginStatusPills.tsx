@@ -14,7 +14,7 @@ import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import { toastManager } from "../ui/toast";
 import { PluginIconGlyph } from "./pluginIcons";
 import { PluginHostActionsMenu } from "./PluginHostActionsMenu";
-import { PluginStatusBadge } from "./PluginStatusBadge";
+import { PluginStatusBadgeForKey } from "./PluginStatusBadge";
 import {
   formatPluginStatusLabel,
   pluginInstanceKey,
@@ -133,7 +133,6 @@ function StatusPopoverPanel(props: {
   const key = pluginInstanceKey(props.environmentId, props.plugin.manifest.id);
   const openKey = usePluginLayoutStore((s) => s.statusPopoverOpenKey);
   const anchor = usePluginLayoutStore((s) => s.statusPopoverAnchor);
-  const status = usePluginLayoutStore((s) => s.statusByKey[key]);
   const setPopoverOpen = usePluginLayoutStore((s) => s.setStatusPopoverOpenKey);
   const canMutate = useAtomValue(pluginEnvironment.upsert.permissionAtom(props.environmentId));
   const upsertPlugin = useAtomCommand(pluginEnvironment.upsert, { reportFailure: false });
@@ -196,7 +195,7 @@ function StatusPopoverPanel(props: {
           <span className="min-w-0 flex-1 truncate text-xs font-medium text-foreground">
             {props.plugin.manifest.name}
           </span>
-          <PluginStatusBadge status={status} />
+          <PluginStatusBadgeForKey pluginKey={key} />
           <PluginHostActionsMenu environmentId={props.environmentId} plugin={props.plugin} />
           <Button
             size="icon-xs"

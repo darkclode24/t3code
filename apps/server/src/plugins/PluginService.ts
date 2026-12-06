@@ -45,25 +45,57 @@ const STATE_WRITE_RATE_LIMIT_MAX = 60;
 const STATE_WRITE_RATE_LIMIT_WINDOW_MS = 10_000;
 const ERROR_REPORT_RATE_LIMIT_MAX = 5;
 const ERROR_REPORT_RATE_LIMIT_WINDOW_MS = 10_000;
+const RATE_BUCKET_PRUNE_THRESHOLD = 256;
+const HYDRATION_CONCURRENCY = 8;
+const PLUGIN_NAME_MAX_LENGTH = 64;
+const PLUGIN_DESCRIPTION_MAX_LENGTH = 256;
 
 const decodePluginId = Schema.decodeUnknownSync(PluginId);
 const decodePluginBundleJson = Schema.decodeUnknownSync(Schema.fromJsonString(PluginBundle));
 const decodePluginStateJson = Schema.decodeUnknownSync(Schema.fromJsonString(PluginStateRecord));
 const decodePluginCatalogJson = Schema.decodeUnknownSync(Schema.fromJsonString(PluginCatalogFile));
-const encodePluginBundleJson = Schema.encodeSync(Schema.fromJsonString(PluginBundle));
-const encodePluginStateJson = Schema.encodeSync(Schema.fromJsonString(PluginStateRecord));
-const encodePluginStateBlobEffect = Schema.encodeEffect(Schema.fromJsonString(PluginStateBlob));
-const encodePluginCatalogJson = Schema.encodeSync(Schema.fromJsonString(PluginCatalogFile));
+const encodeUnknownJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
+const encodeUnknownJsonEffect = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
+
+function compareIsoStrings(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
 
 function sanitizeErrorMessage(raw: string): string {
   // Strip ASCII control characters except tab/newline so untrusted plugin output stays safe in UI/MCP.
   const cleaned = raw.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/gu, " ").trim();
-  if (pluginUtf8ByteLength(cleaned) <= PLUGIN_ERROR_MAX_BYTES) {
+  if (
+    cleaned.length * 3 <= PLUGIN_ERROR_MAX_BYTES ||
+    (cleaned.length <= PLUGIN_ERROR_MAX_BYTES &&
+      pluginUtf8ByteLength(cleaned) <= PLUGIN_ERROR_MAX_BYTES)
+  ) {
     return cleaned;
   }
-  let end = cleaned.length;
-  while (end > 0 && pluginUtf8ByteLength(cleaned.slice(0, end)) > PLUGIN_ERROR_MAX_BYTES - 3) {
-    end -= 1;
+  const limit = PLUGIN_ERROR_MAX_BYTES - 3;
+  let bytes = 0;
+  let end = 0;
+  while (end < cleaned.length) {
+    const code = cleaned.charCodeAt(end);
+    let cpLen = 1;
+    let cpBytes: number;
+    if (code <= 0x7f) {
+      cpBytes = 1;
+    } else if (code <= 0x7ff) {
+      cpBytes = 2;
+    } else if (code >= 0xd800 && code <= 0xdbff) {
+      const next = end + 1 < cleaned.length ? cleaned.charCodeAt(end + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        cpLen = 2;
+        cpBytes = 4;
+      } else {
+        cpBytes = 3;
+      }
+    } else {
+      cpBytes = 3;
+    }
+    if (bytes + cpBytes > limit) break;
+    bytes += cpBytes;
+    end += cpLen;
   }
   return `${cleaned.slice(0, end)}...`;
 }
@@ -76,15 +108,39 @@ function consumeRateSlot(
   maxCount: number,
 ): boolean {
   const cutoff = nowMs - windowMs;
-  const existing = buckets.get(key) ?? [];
-  const recent = existing.filter((timestamp) => timestamp > cutoff);
-  if (recent.length >= maxCount) {
-    buckets.set(key, recent);
+  let timestamps = buckets.get(key);
+  if (timestamps === undefined) {
+    if (buckets.size >= RATE_BUCKET_PRUNE_THRESHOLD) {
+      for (const [bucketKey, entries] of buckets) {
+        if (entries.length === 0 || entries[entries.length - 1]! <= cutoff) {
+          buckets.delete(bucketKey);
+        }
+      }
+    }
+    timestamps = [nowMs];
+    buckets.set(key, timestamps);
+    return true;
+  }
+  let drop = 0;
+  while (drop < timestamps.length && timestamps[drop]! <= cutoff) {
+    drop += 1;
+  }
+  if (drop > 0) {
+    timestamps.splice(0, drop);
+  }
+  if (timestamps.length >= maxCount) {
     return false;
   }
-  recent.push(nowMs);
-  buckets.set(key, recent);
+  timestamps.push(nowMs);
   return true;
+}
+
+function deleteBucketsByPrefix(buckets: Map<string, number[]>, prefix: string): void {
+  for (const key of buckets.keys()) {
+    if (key.startsWith(prefix)) {
+      buckets.delete(key);
+    }
+  }
 }
 
 export interface PluginMutationGuard<E = never, R = never> {
@@ -97,23 +153,26 @@ export class PluginService extends Context.Service<
     readonly list: () => Effect.Effect<PluginCatalogSnapshot, PluginOperationError>;
     readonly subscribe: () => Stream.Stream<PluginCatalogSnapshot, PluginOperationError>;
     readonly read: (pluginId: PluginId) => Effect.Effect<PluginBundle, PluginOperationError>;
+    readonly readSummary: (
+      pluginId: PluginId,
+    ) => Effect.Effect<PluginSummary, PluginOperationError>;
     readonly readState: (
       pluginId: PluginId,
     ) => Effect.Effect<PluginStateRecord, PluginOperationError>;
-    readonly upsert: (
-      input: PluginsUpsertInput,
-    ) => Effect.Effect<PluginSummary, PluginOperationError>;
-    readonly upsertGuarded: <E, R>(
-      input: PluginsUpsertInput,
-      guard: PluginMutationGuard<E, R>,
-    ) => Effect.Effect<PluginSummary, PluginOperationError | E, R>;
-    readonly delete: (
-      pluginId: PluginId,
-    ) => Effect.Effect<{ readonly deleted: boolean }, PluginOperationError>;
-    readonly deleteGuarded: <E, R>(
-      pluginId: PluginId,
-      guard: PluginMutationGuard<E, R>,
-    ) => Effect.Effect<{ readonly deleted: boolean }, PluginOperationError | E, R>;
+    readonly upsert: {
+      (input: PluginsUpsertInput): Effect.Effect<PluginSummary, PluginOperationError>;
+      <E, R>(
+        input: PluginsUpsertInput,
+        guard: PluginMutationGuard<E, R>,
+      ): Effect.Effect<PluginSummary, PluginOperationError | E, R>;
+    };
+    readonly delete: {
+      (pluginId: PluginId): Effect.Effect<{ readonly deleted: boolean }, PluginOperationError>;
+      <E, R>(
+        pluginId: PluginId,
+        guard: PluginMutationGuard<E, R>,
+      ): Effect.Effect<{ readonly deleted: boolean }, PluginOperationError | E, R>;
+    };
     readonly setState: (input: {
       readonly pluginId: PluginId;
       readonly installationId: string;
@@ -127,7 +186,6 @@ export class PluginService extends Context.Service<
       readonly message: string;
       readonly callerKey?: string | undefined;
     }) => Effect.Effect<{ readonly recorded: boolean }, PluginOperationError>;
-    readonly resetPomodoroStarter: () => Effect.Effect<PluginSummary, PluginOperationError>;
   }
 >()("t3/plugins/PluginService") {}
 
@@ -154,6 +212,7 @@ const make = Effect.gen(function* () {
     seededStarters: [],
   };
   let catalogCorrupt = false;
+  let cachedSnapshot: PluginCatalogSnapshot | null = null;
 
   const catalogLock = yield* Semaphore.make(1);
   const pluginLocks = new Map<PluginId, Semaphore.Semaphore>();
@@ -195,17 +254,26 @@ const make = Effect.gen(function* () {
   };
 
   const snapshotSync = (): PluginCatalogSnapshot => {
-    const plugins = Array.from(bundles.values())
-      .map(summaryFor)
-      .toSorted((a, b) => a.manifest.createdAt.localeCompare(b.manifest.createdAt));
+    if (cachedSnapshot !== null) {
+      return cachedSnapshot;
+    }
+    const plugins: Array<PluginSummary> = [];
+    for (const bundle of bundles.values()) {
+      plugins.push(summaryFor(bundle));
+    }
+    plugins.sort((a, b) => compareIsoStrings(a.manifest.createdAt, b.manifest.createdAt));
     const degraded = Array.from(degradedEntries.values());
-    return {
+    cachedSnapshot = {
       plugins,
       ...(degraded.length > 0 ? { degraded } : {}),
     };
+    return cachedSnapshot;
   };
 
-  const publishChange = PubSub.publish(changesPubSub, undefined).pipe(Effect.asVoid);
+  const publishChange = Effect.suspend(() => {
+    cachedSnapshot = null;
+    return PubSub.publish(changesPubSub, undefined).pipe(Effect.asVoid);
+  });
 
   const writeAtomically = (filePath: string, contents: string) =>
     writeFileStringAtomically({ filePath, contents }).pipe(
@@ -216,22 +284,10 @@ const make = Effect.gen(function* () {
   const persistCatalogRaw = () =>
     catalogCorrupt
       ? Effect.void
-      : writeAtomically(catalogPath, `${encodePluginCatalogJson(catalogState)}\n`);
-
-  const persistCatalog = Effect.fn("PluginService.persistCatalog")(function* () {
-    yield* persistCatalogRaw().pipe(
-      Effect.mapError(
-        () =>
-          new PluginOperationError({
-            code: "storage_error",
-            message: "Failed to persist plugin catalog.",
-          }),
-      ),
-    );
-  });
+      : writeAtomically(catalogPath, `${encodeUnknownJson(catalogState)}\n`);
 
   const persistBundleRaw = (bundle: PluginBundle) =>
-    writeAtomically(bundleFilePath(bundle.manifest.id), `${encodePluginBundleJson(bundle)}\n`);
+    writeAtomically(bundleFilePath(bundle.manifest.id), `${encodeUnknownJson(bundle)}\n`);
 
   const persistBundle = Effect.fn("PluginService.persistBundle")(function* (bundle: PluginBundle) {
     yield* persistBundleRaw(bundle).pipe(
@@ -245,14 +301,14 @@ const make = Effect.gen(function* () {
     );
   });
 
-  const persistStateRaw = (pluginId: PluginId, stateRecord: PluginStateRecord) =>
-    writeAtomically(stateFilePath(pluginId), `${encodePluginStateJson(stateRecord)}\n`);
+  const persistStateJsonRaw = (pluginId: PluginId, contents: string) =>
+    writeAtomically(stateFilePath(pluginId), contents);
 
-  const persistState = Effect.fn("PluginService.persistState")(function* (
+  const persistStateJson = Effect.fn("PluginService.persistState")(function* (
     pluginId: PluginId,
-    stateRecord: PluginStateRecord,
+    contents: string,
   ) {
-    yield* persistStateRaw(pluginId, stateRecord).pipe(
+    yield* persistStateJsonRaw(pluginId, contents).pipe(
       Effect.mapError(
         () =>
           new PluginOperationError({
@@ -292,27 +348,17 @@ const make = Effect.gen(function* () {
       state: {},
     };
     yield* persistBundleRaw(bundle);
-    yield* persistStateRaw(manifest.id, stateRecord);
+    yield* persistStateJsonRaw(manifest.id, `${encodeUnknownJson(stateRecord)}\n`);
     bundles.set(manifest.id, bundle);
     states.set(manifest.id, stateRecord);
     lastErrors.delete(manifest.id);
     degradedEntries.delete(`bundles/p-${manifest.id}.json`);
     degradedEntries.delete(`state/p-${manifest.id}.json`);
+    cachedSnapshot = null;
     return bundle;
   });
 
-  const writeStarterPomodoro = () =>
-    writeStarterPomodoroRaw().pipe(
-      Effect.mapError(
-        () =>
-          new PluginOperationError({
-            code: "storage_error",
-            message: "Failed to persist Pomodoro starter plugin.",
-          }),
-      ),
-    );
-
-  // Startup hydration: validate files, keep corrupt files untouched, and seed Pomodoro once.
+  // Startup hydration: validate files concurrently, keep corrupt files untouched, and seed Pomodoro once.
   yield* fs.makeDirectory(bundlesDir, { recursive: true });
   yield* fs.makeDirectory(stateDir, { recursive: true });
 
@@ -354,84 +400,94 @@ const make = Effect.gen(function* () {
     }
   }
 
-  const bundleFiles = yield* fs.readDirectory(bundlesDir).pipe(
-    Effect.catchIf(
-      (error) => error.reason._tag === "NotFound",
-      () => Effect.succeed([] as string[]),
-    ),
-  );
-  for (const entry of bundleFiles) {
-    const match = BUNDLE_FILE_PATTERN.exec(entry);
-    if (!match) {
-      degradedEntries.set(`bundles/${entry}`, {
-        fileName: `bundles/${entry}`,
-        reason: "Unexpected file name in plugin bundles directory.",
-      });
-      continue;
-    }
-    const filePluginId = match[1]!;
-    const raw = yield* fs.readFileString(path.join(bundlesDir, entry)).pipe(Effect.result);
-    if (raw._tag === "Failure") {
-      degradedEntries.set(`bundles/${entry}`, {
-        fileName: `bundles/${entry}`,
-        reason: "Could not read plugin bundle file.",
-      });
-      continue;
-    }
-    const decoded = yield* Effect.try({
-      try: () => decodePluginBundleJson(raw.success),
-      catch: () => "invalid_bundle" as const,
-    }).pipe(Effect.result);
-    if (decoded._tag === "Failure" || decoded.success.manifest.id !== filePluginId) {
-      degradedEntries.set(`bundles/${entry}`, {
-        fileName: `bundles/${entry}`,
-        reason: "Corrupt or mismatched plugin bundle file; left untouched on disk.",
-      });
-      continue;
-    }
-    bundles.set(decoded.success.manifest.id, decoded.success);
-  }
+  const readDirOrEmpty = (dir: string) =>
+    fs.readDirectory(dir).pipe(
+      Effect.catchIf(
+        (error) => error.reason._tag === "NotFound",
+        () => Effect.succeed([] as string[]),
+      ),
+    );
+  const [bundleFiles, stateFiles] = yield* Effect.all([
+    readDirOrEmpty(bundlesDir),
+    readDirOrEmpty(stateDir),
+  ]);
 
-  const stateFiles = yield* fs.readDirectory(stateDir).pipe(
-    Effect.catchIf(
-      (error) => error.reason._tag === "NotFound",
-      () => Effect.succeed([] as string[]),
-    ),
+  yield* Effect.forEach(
+    bundleFiles,
+    (entry) =>
+      Effect.gen(function* () {
+        const match = BUNDLE_FILE_PATTERN.exec(entry);
+        if (!match) {
+          degradedEntries.set(`bundles/${entry}`, {
+            fileName: `bundles/${entry}`,
+            reason: "Unexpected file name in plugin bundles directory.",
+          });
+          return;
+        }
+        const filePluginId = match[1]!;
+        const raw = yield* fs.readFileString(path.join(bundlesDir, entry)).pipe(Effect.result);
+        if (raw._tag === "Failure") {
+          degradedEntries.set(`bundles/${entry}`, {
+            fileName: `bundles/${entry}`,
+            reason: "Could not read plugin bundle file.",
+          });
+          return;
+        }
+        const decoded = yield* Effect.try({
+          try: () => decodePluginBundleJson(raw.success),
+          catch: () => "invalid_bundle" as const,
+        }).pipe(Effect.result);
+        if (decoded._tag === "Failure" || decoded.success.manifest.id !== filePluginId) {
+          degradedEntries.set(`bundles/${entry}`, {
+            fileName: `bundles/${entry}`,
+            reason: "Corrupt or mismatched plugin bundle file; left untouched on disk.",
+          });
+          return;
+        }
+        bundles.set(decoded.success.manifest.id, decoded.success);
+      }),
+    { concurrency: HYDRATION_CONCURRENCY, discard: true },
   );
-  for (const entry of stateFiles) {
-    const match = BUNDLE_FILE_PATTERN.exec(entry);
-    if (!match) {
-      degradedEntries.set(`state/${entry}`, {
-        fileName: `state/${entry}`,
-        reason: "Unexpected file name in plugin state directory.",
-      });
-      continue;
-    }
-    const filePluginId = decodePluginId(match[1]!);
-    const raw = yield* fs.readFileString(path.join(stateDir, entry)).pipe(Effect.result);
-    if (raw._tag === "Failure") {
-      degradedEntries.set(`state/${entry}`, {
-        fileName: `state/${entry}`,
-        reason: "Could not read plugin state file.",
-      });
-      continue;
-    }
-    const decoded = yield* Effect.try({
-      try: () => decodePluginStateJson(raw.success),
-      catch: () => "invalid_state" as const,
-    }).pipe(Effect.result);
-    if (decoded._tag === "Failure") {
-      degradedEntries.set(`state/${entry}`, {
-        fileName: `state/${entry}`,
-        reason: "Corrupt plugin state file; left untouched on disk.",
-      });
-      continue;
-    }
-    const bundle = bundles.get(filePluginId);
-    if (bundle && decoded.success.installationId === bundle.manifest.installationId) {
-      states.set(filePluginId, decoded.success);
-    }
-  }
+
+  yield* Effect.forEach(
+    stateFiles,
+    (entry) =>
+      Effect.gen(function* () {
+        const match = BUNDLE_FILE_PATTERN.exec(entry);
+        if (!match) {
+          degradedEntries.set(`state/${entry}`, {
+            fileName: `state/${entry}`,
+            reason: "Unexpected file name in plugin state directory.",
+          });
+          return;
+        }
+        const filePluginId = decodePluginId(match[1]!);
+        const raw = yield* fs.readFileString(path.join(stateDir, entry)).pipe(Effect.result);
+        if (raw._tag === "Failure") {
+          degradedEntries.set(`state/${entry}`, {
+            fileName: `state/${entry}`,
+            reason: "Could not read plugin state file.",
+          });
+          return;
+        }
+        const decoded = yield* Effect.try({
+          try: () => decodePluginStateJson(raw.success),
+          catch: () => "invalid_state" as const,
+        }).pipe(Effect.result);
+        if (decoded._tag === "Failure") {
+          degradedEntries.set(`state/${entry}`, {
+            fileName: `state/${entry}`,
+            reason: "Corrupt plugin state file; left untouched on disk.",
+          });
+          return;
+        }
+        const bundle = bundles.get(filePluginId);
+        if (bundle && decoded.success.installationId === bundle.manifest.installationId) {
+          states.set(filePluginId, decoded.success);
+        }
+      }),
+    { concurrency: HYDRATION_CONCURRENCY, discard: true },
+  );
 
   for (const [pluginId, bundle] of bundles) {
     if (!states.has(pluginId)) {
@@ -461,7 +517,7 @@ const make = Effect.gen(function* () {
         const subscription = yield* PubSub.subscribe(changesPubSub);
         return Stream.concat(
           Stream.fromEffect(list()),
-          Stream.fromSubscription(subscription).pipe(Stream.mapEffect(() => list())),
+          Stream.fromSubscription(subscription).pipe(Stream.map(snapshotSync)),
         );
       }),
     );
@@ -476,6 +532,20 @@ const make = Effect.gen(function* () {
       });
     }
     return bundle;
+  });
+
+  const readSummary: PluginService["Service"]["readSummary"] = Effect.fn(
+    "PluginService.readSummary",
+  )(function* (rawId) {
+    const pluginId = yield* validatePluginId(rawId);
+    const bundle = bundles.get(pluginId);
+    if (!bundle) {
+      return yield* new PluginOperationError({
+        code: "not_found",
+        message: `Plugin '${pluginId}' was not found.`,
+      });
+    }
+    return summaryFor(bundle);
   });
 
   const readState: PluginService["Service"]["readState"] = Effect.fn("PluginService.readState")(
@@ -500,10 +570,29 @@ const make = Effect.gen(function* () {
     },
   );
 
-  const upsertGuarded: PluginService["Service"]["upsertGuarded"] = Effect.fn(
-    "PluginService.upsert",
-  )(function* <E, R>(input: PluginsUpsertInput, guard: PluginMutationGuard<E, R>) {
+  const upsertImpl = Effect.fn("PluginService.upsert")(function* <E, R>(
+    input: PluginsUpsertInput,
+    guard: PluginMutationGuard<E, R>,
+  ) {
     const pluginId = yield* validatePluginId(input.id);
+    if (input.name !== undefined) {
+      const trimmedName = input.name.trim();
+      if (trimmedName.length === 0 || trimmedName.length > PLUGIN_NAME_MAX_LENGTH) {
+        return yield* new PluginOperationError({
+          code: "invalid_input",
+          message: `Plugin name must be 1-${PLUGIN_NAME_MAX_LENGTH} characters.`,
+        });
+      }
+    }
+    if (
+      input.description !== undefined &&
+      input.description.length > PLUGIN_DESCRIPTION_MAX_LENGTH
+    ) {
+      return yield* new PluginOperationError({
+        code: "invalid_input",
+        message: `Plugin description exceeds ${PLUGIN_DESCRIPTION_MAX_LENGTH} characters.`,
+      });
+    }
     if (input.html !== undefined && pluginUtf8ByteLength(input.html) > PLUGIN_HTML_MAX_BYTES) {
       return yield* new PluginOperationError({
         code: "invalid_input",
@@ -513,7 +602,7 @@ const make = Effect.gen(function* () {
     return yield* catalogLock.withPermits(1)(
       getPluginLock(pluginId).withPermits(1)(
         Effect.gen(function* () {
-          if (guard.beforeCommit) {
+          if (guard?.beforeCommit) {
             yield* guard.beforeCommit;
           }
           const existing = bundles.get(pluginId);
@@ -531,13 +620,12 @@ const make = Effect.gen(function* () {
           }
           const nowIso = DateTime.formatIso(yield* DateTime.now);
           let nextBundle: PluginBundle;
-          let nextState: PluginStateRecord;
           if (!existing) {
             const installationId = yield* random.uuidV4();
             const manifest: PluginManifest = {
               id: pluginId,
               installationId,
-              name: input.name ?? pluginId,
+              name: input.name?.trim() ?? pluginId,
               description: input.description ?? "",
               icon: input.icon ?? "puzzle",
               placement: input.placement ?? "floating",
@@ -553,13 +641,13 @@ const make = Effect.gen(function* () {
               manifest,
               html: input.html!,
             };
-            nextState = {
+            const nextState: PluginStateRecord = {
               installationId,
               revision: 0,
               state: {},
             };
             yield* persistBundle(nextBundle);
-            yield* persistState(pluginId, nextState);
+            yield* persistStateJson(pluginId, `${encodeUnknownJson(nextState)}\n`);
             bundles.set(pluginId, nextBundle);
             states.set(pluginId, nextState);
             lastErrors.delete(pluginId);
@@ -573,7 +661,7 @@ const make = Effect.gen(function* () {
             const manifest: PluginManifest = {
               id: pluginId,
               installationId: existing.manifest.installationId,
-              name: input.name ?? existing.manifest.name,
+              name: input.name?.trim() ?? existing.manifest.name,
               description: input.description ?? existing.manifest.description,
               icon: input.icon ?? existing.manifest.icon,
               placement: input.placement ?? existing.manifest.placement,
@@ -605,20 +693,20 @@ const make = Effect.gen(function* () {
     );
   });
 
-  const upsert: PluginService["Service"]["upsert"] = Effect.fn("PluginService.upsert")(function* (
+  const upsert: PluginService["Service"]["upsert"] = (<E = never, R = never>(
     input: PluginsUpsertInput,
-  ) {
-    return yield* upsertGuarded<never, never>(input, {});
-  });
+    guard?: PluginMutationGuard<E, R>,
+  ) => upsertImpl(input, guard ?? {})) as PluginService["Service"]["upsert"];
 
-  const deleteGuarded: PluginService["Service"]["deleteGuarded"] = Effect.fn(
-    "PluginService.delete",
-  )(function* <E, R>(rawId: PluginId, guard: PluginMutationGuard<E, R>) {
+  const removeImpl = Effect.fn("PluginService.delete")(function* <E, R>(
+    rawId: PluginId,
+    guard: PluginMutationGuard<E, R>,
+  ) {
     const pluginId = yield* validatePluginId(rawId);
     return yield* catalogLock.withPermits(1)(
       getPluginLock(pluginId).withPermits(1)(
         Effect.gen(function* () {
-          if (guard.beforeCommit) {
+          if (guard?.beforeCommit) {
             yield* guard.beforeCommit;
           }
           const existed = bundles.has(pluginId);
@@ -627,6 +715,9 @@ const make = Effect.gen(function* () {
           bundles.delete(pluginId);
           states.delete(pluginId);
           lastErrors.delete(pluginId);
+          pluginLocks.delete(pluginId);
+          deleteBucketsByPrefix(stateWriteBuckets, `${pluginId}:`);
+          deleteBucketsByPrefix(errorReportBuckets, `${pluginId}:`);
           degradedEntries.delete(`bundles/p-${pluginId}.json`);
           degradedEntries.delete(`state/p-${pluginId}.json`);
           if (existed) {
@@ -638,16 +729,15 @@ const make = Effect.gen(function* () {
     );
   });
 
-  const remove: PluginService["Service"]["delete"] = Effect.fn("PluginService.delete")(function* (
+  const remove: PluginService["Service"]["delete"] = (<E = never, R = never>(
     rawId: PluginId,
-  ) {
-    return yield* deleteGuarded<never, never>(rawId, {});
-  });
+    guard?: PluginMutationGuard<E, R>,
+  ) => removeImpl(rawId, guard ?? {})) as PluginService["Service"]["delete"];
 
   const setState: PluginService["Service"]["setState"] = Effect.fn("PluginService.setState")(
     function* (input) {
       const pluginId = yield* validatePluginId(input.pluginId);
-      const encodedState = yield* encodePluginStateBlobEffect(input.state).pipe(
+      const encodedState = yield* encodeUnknownJsonEffect(input.state).pipe(
         Effect.mapError(
           () =>
             new PluginOperationError({
@@ -724,7 +814,9 @@ const make = Effect.gen(function* () {
             revision: nextRevision,
             state: input.state,
           };
-          yield* persistState(pluginId, nextRecord);
+          // Reuse already-serialized state JSON so large state blobs are not stringified twice.
+          const persistedJson = `{"installationId":${encodeUnknownJson(nextRecord.installationId)},"revision":${nextRevision},"state":${encodedState}}\n`;
+          yield* persistStateJson(pluginId, persistedJson);
           states.set(pluginId, nextRecord);
           degradedEntries.delete(`state/p-${pluginId}.json`);
           yield* publishChange;
@@ -770,47 +862,16 @@ const make = Effect.gen(function* () {
     return { recorded: true };
   });
 
-  const resetPomodoroStarter: PluginService["Service"]["resetPomodoroStarter"] = Effect.fn(
-    "PluginService.resetPomodoroStarter",
-  )(function* () {
-    return yield* catalogLock.withPermits(1)(
-      getPluginLock(POMODORO_STARTER_PLUGIN_ID).withPermits(1)(
-        Effect.gen(function* () {
-          if (!bundles.has(POMODORO_STARTER_PLUGIN_ID) && bundles.size >= PLUGIN_MAX_COUNT) {
-            return yield* new PluginOperationError({
-              code: "limit_exceeded",
-              message: `Maximum of ${PLUGIN_MAX_COUNT} installed plugins reached.`,
-            });
-          }
-          const bundle = yield* writeStarterPomodoro();
-          if (!catalogCorrupt) {
-            if (!catalogState.seededStarters.includes(POMODORO_STARTER_PLUGIN_ID)) {
-              catalogState = {
-                ...catalogState,
-                seededStarters: [...catalogState.seededStarters, POMODORO_STARTER_PLUGIN_ID],
-              };
-            }
-            yield* persistCatalog();
-          }
-          yield* publishChange;
-          return summaryFor(bundle);
-        }),
-      ),
-    );
-  });
-
   return PluginService.of({
     list,
     subscribe,
     read,
+    readSummary,
     readState,
     upsert,
-    upsertGuarded,
     delete: remove,
-    deleteGuarded,
     setState,
     reportError,
-    resetPomodoroStarter,
   });
 });
 

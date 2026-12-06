@@ -11,9 +11,6 @@ import { PluginToolkit } from "./tools.ts";
 
 const DEFAULT_READ_LIMIT_BYTES = 8_000;
 
-const utf8Encoder = new TextEncoder();
-const utf8Decoder = new TextDecoder();
-
 function isUtf8ContinuationByte(byte: number | undefined): boolean {
   return byte !== undefined && (byte & 0xc0) === 0x80;
 }
@@ -27,7 +24,7 @@ function sliceUtf8BytesSafely(
   readonly htmlChunk: string;
   readonly nextOffset: number | null;
 } {
-  const bytes = utf8Encoder.encode(text);
+  const bytes = Buffer.from(text, "utf8");
   const totalBytes = bytes.byteLength;
   let start = Math.min(Math.max(0, requestedOffset), totalBytes);
   while (start < totalBytes && isUtf8ContinuationByte(bytes[start])) {
@@ -46,7 +43,7 @@ function sliceUtf8BytesSafely(
   }
   return {
     totalBytes,
-    htmlChunk: utf8Decoder.decode(bytes.subarray(start, end)),
+    htmlChunk: bytes.toString("utf8", start, end),
     nextOffset: end < totalBytes ? end : null,
   };
 }
@@ -99,11 +96,10 @@ export const layer = McpToolAccess.toLayer(PluginToolkit, {
             message: "`pluginId` is required for `read`.",
           });
         }
-        const [bundle, snapshot] = yield* Effect.all([
+        const [bundle, summary] = yield* Effect.all([
           plugins.read(params.pluginId).pipe(Effect.mapError(toMcpFailure)),
-          plugins.list().pipe(Effect.mapError(toMcpFailure)),
+          plugins.readSummary(params.pluginId).pipe(Effect.mapError(toMcpFailure)),
         ]);
-        const summary = snapshot.plugins.find((entry) => entry.manifest.id === params.pluginId);
         const stateRecord =
           params.includeState === true
             ? yield* plugins.readState(params.pluginId).pipe(Effect.mapError(toMcpFailure))
@@ -114,13 +110,13 @@ export const layer = McpToolAccess.toLayer(PluginToolkit, {
           params.limit ?? DEFAULT_READ_LIMIT_BYTES,
         );
         return {
-          ...(summary !== undefined ? { plugin: summary } : {}),
+          plugin: summary,
           installationId: bundle.manifest.installationId,
           version: bundle.manifest.version,
           totalBytes,
           nextOffset,
           htmlChunk,
-          ...(summary?.lastError !== undefined
+          ...(summary.lastError !== undefined
             ? { lastError: frameUntrustedError(summary.lastError) }
             : {}),
           ...(stateRecord !== undefined
@@ -142,7 +138,7 @@ export const layer = McpToolAccess.toLayer(PluginToolkit, {
 
         if (params.action === "delete") {
           const result = yield* plugins
-            .deleteGuarded(params.pluginId, { beforeCommit })
+            .delete(params.pluginId, { beforeCommit })
             .pipe(
               Effect.mapError((error) =>
                 error._tag === "OrchestratorMcpFailure" ? error : toMcpFailure(error),
@@ -161,7 +157,7 @@ export const layer = McpToolAccess.toLayer(PluginToolkit, {
           // Fail cleanly with not_found rather than claiming missing HTML if plugin does not exist.
           yield* plugins.read(params.pluginId).pipe(Effect.mapError(toMcpFailure));
           const updated = yield* plugins
-            .upsertGuarded(
+            .upsert(
               {
                 id: params.pluginId,
                 ...(params.enabled === undefined ? {} : { enabled: params.enabled }),
@@ -178,7 +174,7 @@ export const layer = McpToolAccess.toLayer(PluginToolkit, {
         }
 
         const upserted = yield* plugins
-          .upsertGuarded(
+          .upsert(
             {
               id: params.pluginId,
               ...(params.name === undefined ? {} : { name: params.name }),

@@ -7,7 +7,7 @@ import { useAtomCommand } from "~/state/use-atom-command";
 import { Button } from "../ui/button";
 import { PluginIconGlyph } from "./pluginIcons";
 import { PluginHostActionsMenu } from "./PluginHostActionsMenu";
-import { PluginStatusBadge } from "./PluginStatusBadge";
+import { PluginStatusBadgeForKey } from "./PluginStatusBadge";
 import {
   pluginInstanceKey,
   useEnvironmentPluginCatalog,
@@ -28,7 +28,6 @@ export function PluginRightPanelSurface(props: {
   const launchPluginCreator = usePluginCreatorBridge();
   const bumpReloadNonce = usePluginLayoutStore((s) => s.bumpReloadNonce);
   const key = pluginInstanceKey(props.environmentId, props.pluginId);
-  const status = usePluginLayoutStore((s) => s.statusByKey[key]);
   const upsertPlugin = useAtomCommand(pluginEnvironment.upsert, { reportFailure: false });
 
   if (suspended) return null;
@@ -51,7 +50,7 @@ export function PluginRightPanelSurface(props: {
         <span className="min-w-0 flex-1 truncate text-xs font-medium text-foreground">
           {plugin.manifest.name}
         </span>
-        <PluginStatusBadge status={status} />
+        <PluginStatusBadgeForKey pluginKey={key} />
         <Button
           size="icon-xs"
           variant="ghost"

@@ -19,14 +19,13 @@ import {
   EraserIcon,
   ExternalLinkIcon,
   EyeIcon,
-  PuzzleIcon,
   RotateCcwIcon,
   Trash2Icon,
   WrenchIcon,
 } from "lucide-react";
 import { useRef, useState } from "react";
 
-import { PLUGIN_ICON_COMPONENTS } from "~/components/plugins/pluginIcons";
+import { PluginIconGlyph } from "~/components/plugins/pluginIcons";
 import {
   pluginInstanceKey,
   useEnvironmentPluginCatalog,
@@ -268,14 +267,6 @@ function DegradedPluginsWarning(props: { readonly entries: ReadonlyArray<PluginD
   );
 }
 
-function PluginIconGlyph(props: {
-  readonly icon: PluginSummary["manifest"]["icon"];
-  readonly className?: string;
-}) {
-  const Icon = PLUGIN_ICON_COMPONENTS[props.icon] ?? PuzzleIcon;
-  return <Icon className={props.className} aria-hidden />;
-}
-
 function PluginManagerRow(props: {
   readonly environmentId: EnvironmentId;
   readonly plugin: PluginSummary;
@@ -430,6 +421,7 @@ function PluginManagerRow(props: {
         <span className="flex min-w-0 flex-wrap items-center gap-2">
           <PluginIconGlyph
             icon={props.plugin.manifest.icon}
+            aria-hidden
             className="size-4 shrink-0 text-muted-foreground"
           />
           <span className="min-w-0 wrap-anywhere">{props.plugin.manifest.name}</span>

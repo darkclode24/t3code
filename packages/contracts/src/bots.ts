@@ -1,16 +1,15 @@
 import * as Schema from "effect/Schema";
 
 import { IsoDateTime, ProjectId, TrimmedNonEmptyString } from "./baseSchemas.ts";
+import { pluginUtf8ByteLength } from "./plugins.ts";
 import { ProviderInstanceId } from "./providerInstance.ts";
 
 const BOT_ID_PATTERN = /^[a-z0-9][a-z0-9-]{0,40}$/;
 export const BOT_INSTRUCTIONS_MAX_BYTES = 16 * 1024;
 export const BOT_MAX_COUNT = 100;
 
-const utf8Encoder = new TextEncoder();
-
 export function botUtf8ByteLength(value: string): number {
-  return utf8Encoder.encode(value).byteLength;
+  return pluginUtf8ByteLength(value);
 }
 
 export const BotId = Schema.String.check(Schema.isPattern(BOT_ID_PATTERN)).pipe(
@@ -50,7 +49,9 @@ export type BotStarterKey = typeof BotStarterKey.Type;
 export const BotInstructions = Schema.String.check(
   Schema.makeFilter(
     (value: string) =>
-      botUtf8ByteLength(value) <= BOT_INSTRUCTIONS_MAX_BYTES ||
+      value.length * 3 <= BOT_INSTRUCTIONS_MAX_BYTES ||
+      (value.length <= BOT_INSTRUCTIONS_MAX_BYTES &&
+        botUtf8ByteLength(value) <= BOT_INSTRUCTIONS_MAX_BYTES) ||
       `Bot instructions exceed ${BOT_INSTRUCTIONS_MAX_BYTES} bytes.`,
   ),
 );

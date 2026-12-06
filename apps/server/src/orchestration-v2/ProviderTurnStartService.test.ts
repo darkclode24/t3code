@@ -258,7 +258,6 @@ function startWithMissingWorktree(
         Layer.mock(BotsCatalogService.BotsCatalogService)({}),
         Layer.mock(RunExecutionService.RunExecutionServiceV2)({ startRootRun }),
         Layer.mock(RuntimePolicy.RuntimePolicyV2)({}),
-        Layer.mock(BotsCatalogService.BotsCatalogService)({}),
       ),
     ),
   );
