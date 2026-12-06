@@ -122,6 +122,9 @@ const DISPLAY_NAMES: ReadonlyMap<string, string> = new Map([
   ["Send attachments", msg("Send attachments")],
   ["Preview an HTML page", msg("Preview an HTML page")],
   ["Render an HTML page", msg("Render an HTML page")],
+  ["Manage a window plugin", msg("Manage a window plugin")],
+  ["Manage a bot", msg("Manage a bot")],
+  ["Launch a bot thread", msg("Launch a bot thread")],
   ["Send a message", msg("Send a message")],
 ]);
 

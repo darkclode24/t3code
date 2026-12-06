@@ -1676,7 +1676,10 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         },
       });
       // The pre-compaction step would otherwise settle the turn as its newest usage.
-      if (status === "completed") turn.lastStep = undefined;
+      if (status === "completed") {
+        turn.lastStep = undefined;
+        state.instructions = undefined;
+      }
       if (status === "completed" && state.providerThread.contextUsage !== null) {
         state.providerThread = {
           ...state.providerThread,
@@ -4004,6 +4007,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
       // The gap may have started a pending prompt unseen, so none may set a later wake's boundary.
       for (const state of threads.values()) {
         state.mcp = undefined;
+        state.instructions = undefined;
         state.goalFresh = false;
         state.goalRefreshing = false;
         state.goalRevision += 1;
@@ -4732,6 +4736,7 @@ export const make = Effect.fn("OpenCode2Adapter.make")(function* (instanceId: Pr
         mcpAvailable
           ? 'To wait for a background shell you started (tests, a build), call `t3_background_wait` with `taskIds: ["<shellId>"]` before you end your turn. Do not mark work you leave running, or PRs.'
           : undefined,
+        turnInput.botInstructions?.text,
       ]
         .filter((part) => part !== undefined && part.length > 0)
         .join("\n\n");

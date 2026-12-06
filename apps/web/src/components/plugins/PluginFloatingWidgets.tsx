@@ -1,0 +1,764 @@
+import { useAtomValue } from "@effect/atom-react";
+import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
+import type { EnvironmentId, PluginSummary } from "@t3tools/contracts";
+import { useGT } from "gt-react";
+import { ChevronDownIcon, ChevronUpIcon, GripVerticalIcon, XIcon } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+
+import { observeResize } from "~/lib/observeResize";
+import { cn } from "~/lib/utils";
+import { useNativeTitlebarHeight } from "~/lib/windowControlsOverlay";
+import { m } from "~/i18n/messages";
+import { pluginEnvironment } from "~/state/plugins";
+import { useAtomCommand } from "~/state/use-atom-command";
+import { Button } from "../ui/button";
+import { toastManager } from "../ui/toast";
+import { PluginIconGlyph } from "./pluginIcons";
+import { PluginHostActionsMenu } from "./PluginHostActionsMenu";
+import {
+  type FloatingPluginLayout,
+  type FloatingRightColumnAnchor,
+  pluginInstanceKey,
+  usePluginLayoutStore,
+} from "./pluginLayoutStore";
+import { PluginSandboxFrame } from "./PluginSandboxFrame";
+import { PluginStatusBadge } from "./PluginStatusBadge";
+
+const WIDGET_HEADER_HEIGHT = 32;
+const VIEWPORT_MARGIN = 8;
+const DEFAULT_BOTTOM_OFFSET = 84;
+const DEFAULT_RIGHT_OFFSET = 16;
+const STACK_STEP_PX = 24;
+const DOCK_GAP_PX = 12;
+const SNAP_DISTANCE_PX = 64;
+
+interface DragSession {
+  readonly pointerId: number;
+  readonly startClientX: number;
+  readonly startClientY: number;
+  readonly originX: number;
+  readonly originY: number;
+}
+
+interface ResizeSession {
+  readonly pointerId: number;
+  readonly startClientX: number;
+  readonly startClientY: number;
+  readonly originWidth: number;
+  readonly originHeight: number;
+}
+
+interface DockedWidgetSlot {
+  readonly key: string;
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+  readonly outerHeight: number;
+}
+
+interface ActiveDragPreview {
+  readonly key: string;
+  readonly fromDocked: boolean;
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly outerHeight: number;
+}
+
+interface SnapTarget {
+  readonly insertIndex: number;
+  readonly lineY: number;
+}
+
+function clampWidgetRect(options: {
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+  readonly viewportWidth: number;
+  readonly viewportHeight: number;
+  readonly minY: number;
+}) {
+  const maxWidth = Math.max(220, options.viewportWidth - VIEWPORT_MARGIN * 2);
+  const maxHeight = Math.max(
+    160,
+    options.viewportHeight - options.minY - WIDGET_HEADER_HEIGHT - VIEWPORT_MARGIN,
+  );
+  const width = Math.min(Math.max(220, options.width), Math.min(900, maxWidth));
+  const height = Math.min(Math.max(160, options.height), Math.min(800, maxHeight));
+  const maxX = Math.max(VIEWPORT_MARGIN, options.viewportWidth - width - VIEWPORT_MARGIN);
+  const maxY = Math.max(
+    options.minY,
+    options.viewportHeight - WIDGET_HEADER_HEIGHT - VIEWPORT_MARGIN,
+  );
+  return {
+    x: Math.round(Math.min(maxX, Math.max(VIEWPORT_MARGIN, options.x))),
+    y: Math.round(Math.min(maxY, Math.max(options.minY, options.y))),
+    width: Math.round(width),
+    height: Math.round(height),
+  };
+}
+
+function prefersDockedLayout(saved: FloatingPluginLayout | undefined): boolean {
+  if (saved?.docked !== undefined) return saved.docked;
+  return saved?.x === undefined && saved?.y === undefined;
+}
+
+function isWidgetDocked(
+  saved: FloatingPluginLayout | undefined,
+  anchor: FloatingRightColumnAnchor | null,
+): boolean {
+  if (anchor === null) return false;
+  return prefersDockedLayout(saved);
+}
+
+function resolveDefaultLayout(
+  saved: FloatingPluginLayout | undefined,
+  plugin: PluginSummary,
+  index: number,
+  viewport: { readonly width: number; readonly height: number },
+  minY: number,
+  dockedSlot: DockedWidgetSlot | undefined,
+) {
+  if (dockedSlot !== undefined) {
+    return {
+      x: dockedSlot.x,
+      y: dockedSlot.y,
+      width: dockedSlot.width,
+      height: dockedSlot.height,
+      collapsed: saved?.collapsed ?? false,
+      zOrder: saved?.zOrder ?? 1,
+      docked: true,
+    };
+  }
+  const baseWidth = saved?.width ?? plugin.manifest.defaultSize?.width ?? 280;
+  const baseHeight = saved?.height ?? plugin.manifest.defaultSize?.height ?? 220;
+  const defaultX = viewport.width - baseWidth - (DEFAULT_RIGHT_OFFSET + index * STACK_STEP_PX);
+  const defaultY =
+    viewport.height -
+    (baseHeight + WIDGET_HEADER_HEIGHT) -
+    (DEFAULT_BOTTOM_OFFSET + index * STACK_STEP_PX);
+  const clamped = clampWidgetRect({
+    x: saved?.x ?? defaultX,
+    y: saved?.y ?? defaultY,
+    width: baseWidth,
+    height: baseHeight,
+    viewportWidth: viewport.width,
+    viewportHeight: viewport.height,
+    minY,
+  });
+  return {
+    ...clamped,
+    collapsed: saved?.collapsed ?? false,
+    zOrder: saved?.zOrder ?? 1,
+    docked: false,
+  };
+}
+
+function computeSnapTarget(
+  anchor: FloatingRightColumnAnchor | null,
+  dockedSlots: ReadonlyArray<DockedWidgetSlot>,
+  drag: ActiveDragPreview | null,
+): SnapTarget | null {
+  if (anchor === null || drag === null) return null;
+  const horizontalDelta = Math.abs(drag.x - anchor.left);
+  const dragCenterX = drag.x + drag.width / 2;
+  const overlapsColumn =
+    drag.x + drag.width >= anchor.left + 60 &&
+    drag.x <= anchor.left + anchor.width + SNAP_DISTANCE_PX;
+  const inSnapColumn =
+    horizontalDelta <= SNAP_DISTANCE_PX ||
+    overlapsColumn ||
+    (dragCenterX >= anchor.left - 24 &&
+      dragCenterX <= anchor.left + anchor.width + SNAP_DISTANCE_PX);
+  if (!inSnapColumn) return null;
+
+  const otherSlots = dockedSlots.filter((slot) => slot.key !== drag.key);
+  const dragCenterY = drag.y + drag.outerHeight / 2;
+  let insertIndex = 0;
+  for (const slot of otherSlots) {
+    if (dragCenterY > slot.y + slot.outerHeight / 2) {
+      insertIndex += 1;
+    }
+  }
+
+  let lineY = anchor.startY;
+  if (otherSlots.length > 0) {
+    if (insertIndex === 0) {
+      lineY = otherSlots[0]!.y - DOCK_GAP_PX / 2;
+    } else if (insertIndex >= otherSlots.length) {
+      const last = otherSlots[otherSlots.length - 1]!;
+      lineY = last.y + last.outerHeight + DOCK_GAP_PX / 2;
+    } else {
+      const prev = otherSlots[insertIndex - 1]!;
+      const next = otherSlots[insertIndex]!;
+      lineY = Math.round((prev.y + prev.outerHeight + next.y) / 2);
+    }
+  }
+
+  return { insertIndex, lineY };
+}
+
+function FloatingWidgetCard(props: {
+  readonly environmentId: EnvironmentId;
+  readonly plugin: PluginSummary;
+  readonly index: number;
+  readonly viewport: { readonly width: number; readonly height: number };
+  readonly minY: number;
+  readonly rightColumnAnchor: FloatingRightColumnAnchor | null;
+  readonly dockedSlot: DockedWidgetSlot | undefined;
+  readonly dockedSlots: ReadonlyArray<DockedWidgetSlot>;
+  readonly orderedDockedKeys: ReadonlyArray<string>;
+  readonly topZOrder: number;
+  readonly onDragPreviewChange: (preview: ActiveDragPreview | null) => void;
+}) {
+  const gt = useGT();
+  const key = pluginInstanceKey(props.environmentId, props.plugin.manifest.id);
+  const savedLayout = usePluginLayoutStore((s) => s.floatingByKey[key]);
+  const status = usePluginLayoutStore((s) => s.statusByKey[key]);
+  const setPosition = usePluginLayoutStore((s) => s.setFloatingPosition);
+  const setDocked = usePluginLayoutStore((s) => s.setFloatingDocked);
+  const reorderDocked = usePluginLayoutStore((s) => s.reorderDockedFloating);
+  const setSize = usePluginLayoutStore((s) => s.setFloatingSize);
+  const setCollapsed = usePluginLayoutStore((s) => s.setFloatingCollapsed);
+  const bringToFront = usePluginLayoutStore((s) => s.bringFloatingToFront);
+  const canMutate = useAtomValue(pluginEnvironment.upsert.permissionAtom(props.environmentId));
+  const upsertPlugin = useAtomCommand(pluginEnvironment.upsert, { reportFailure: false });
+
+  const wantsDocked = prefersDockedLayout(savedLayout);
+  const autoHiddenByDetailsCard = wantsDocked && props.rightColumnAnchor === null;
+
+  const resolved = resolveDefaultLayout(
+    savedLayout,
+    props.plugin,
+    props.index,
+    props.viewport,
+    props.minY,
+    props.dockedSlot,
+  );
+
+  const [dragOffset, setDragOffset] = useState<{ readonly dx: number; readonly dy: number } | null>(
+    null,
+  );
+  const [resizeDelta, setResizeDelta] = useState<{
+    readonly dw: number;
+    readonly dh: number;
+  } | null>(null);
+  const dragSessionRef = useRef<DragSession | null>(null);
+  const resizeSessionRef = useRef<ResizeSession | null>(null);
+
+  const isDragging = dragOffset !== null;
+  const activeRect = resolved.docked
+    ? {
+        x: isDragging
+          ? Math.round(
+              Math.min(
+                Math.max(VIEWPORT_MARGIN, props.viewport.width - resolved.width - VIEWPORT_MARGIN),
+                Math.max(VIEWPORT_MARGIN, resolved.x + (dragOffset?.dx ?? 0)),
+              ),
+            )
+          : resolved.x,
+        y: isDragging
+          ? Math.round(
+              Math.min(
+                Math.max(
+                  props.minY,
+                  props.viewport.height - WIDGET_HEADER_HEIGHT - VIEWPORT_MARGIN,
+                ),
+                Math.max(props.minY, resolved.y + (dragOffset?.dy ?? 0)),
+              ),
+            )
+          : resolved.y,
+        width: resolved.width,
+        height: Math.round(
+          Math.min(
+            Math.max(160, resolved.height + (resizeDelta?.dh ?? 0)),
+            Math.min(
+              800,
+              Math.max(
+                160,
+                props.viewport.height - props.minY - WIDGET_HEADER_HEIGHT - VIEWPORT_MARGIN,
+              ),
+            ),
+          ),
+        ),
+      }
+    : clampWidgetRect({
+        x: resolved.x + (dragOffset?.dx ?? 0),
+        y: resolved.y + (dragOffset?.dy ?? 0),
+        width: resolved.width + (resizeDelta?.dw ?? 0),
+        height: resolved.height + (resizeDelta?.dh ?? 0),
+        viewportWidth: props.viewport.width,
+        viewportHeight: props.viewport.height,
+        minY: props.minY,
+      });
+
+  const outerHeight = resolved.collapsed
+    ? WIDGET_HEADER_HEIGHT
+    : activeRect.height + WIDGET_HEADER_HEIGHT;
+
+  const commitDrag = (dx: number, dy: number) => {
+    const session = dragSessionRef.current;
+    dragSessionRef.current = null;
+    setDragOffset(null);
+    props.onDragPreviewChange(null);
+    if (session === null) return;
+
+    const rawX = session.originX + dx;
+    const rawY = session.originY + dy;
+    const snap = computeSnapTarget(props.rightColumnAnchor, props.dockedSlots, {
+      key,
+      fromDocked: resolved.docked,
+      x: rawX,
+      y: rawY,
+      width: resolved.width,
+      outerHeight,
+    });
+
+    if (snap !== null) {
+      if (resolved.docked) {
+        reorderDocked(props.orderedDockedKeys, key, snap.insertIndex);
+      } else {
+        setDocked(key, true, {
+          insertIndex: snap.insertIndex,
+          orderedDockedKeys: props.orderedDockedKeys,
+          defaultSize: props.plugin.manifest.defaultSize,
+        });
+      }
+      return;
+    }
+
+    const candidate = clampWidgetRect({
+      x: rawX,
+      y: rawY,
+      width: resolved.width,
+      height: resolved.height,
+      viewportWidth: props.viewport.width,
+      viewportHeight: props.viewport.height,
+      minY: props.minY,
+    });
+
+    if (resolved.docked) {
+      setDocked(key, false, {
+        x: candidate.x,
+        y: candidate.y,
+        defaultSize: props.plugin.manifest.defaultSize,
+      });
+    } else {
+      setPosition(key, candidate.x, candidate.y, props.plugin.manifest.defaultSize);
+    }
+  };
+
+  const commitResize = (dw: number, dh: number) => {
+    const session = resizeSessionRef.current;
+    resizeSessionRef.current = null;
+    setResizeDelta(null);
+    if (session === null) return;
+    const nextWidth = resolved.docked ? session.originWidth : session.originWidth + dw;
+    const next = clampWidgetRect({
+      x: resolved.x,
+      y: resolved.y,
+      width: nextWidth,
+      height: session.originHeight + dh,
+      viewportWidth: props.viewport.width,
+      viewportHeight: props.viewport.height,
+      minY: props.minY,
+    });
+    setSize(key, next.width, next.height, props.plugin.manifest.defaultSize);
+  };
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- cancels active drag/resize session cleanly if window loses focus
+  useEffect(() => {
+    const cancelSessions = () => {
+      if (dragSessionRef.current !== null && dragOffset !== null) {
+        commitDrag(dragOffset.dx, dragOffset.dy);
+      } else {
+        dragSessionRef.current = null;
+        setDragOffset(null);
+        props.onDragPreviewChange(null);
+      }
+      if (resizeSessionRef.current !== null && resizeDelta !== null) {
+        commitResize(resizeDelta.dw, resizeDelta.dh);
+      } else {
+        resizeSessionRef.current = null;
+        setResizeDelta(null);
+      }
+    };
+    window.addEventListener("blur", cancelSessions);
+    return () => window.removeEventListener("blur", cancelSessions);
+  });
+
+  const isInteracting = isDragging || resizeDelta !== null;
+
+  const handleCloseWidget = async () => {
+    const res = await upsertPlugin({
+      environmentId: props.environmentId,
+      input: {
+        id: props.plugin.manifest.id,
+        enabled: false,
+      },
+    });
+    if (res._tag === "Failure") {
+      const err = squashAtomCommandFailure(res);
+      toastManager.add({
+        type: "error",
+        title: gt`Failed to close widget`,
+        description: thrownErrorMessage(err, m) ?? undefined,
+      });
+    }
+  };
+
+  const isHiddenByDetailsCard = autoHiddenByDetailsCard;
+
+  return (
+    <section
+      aria-label={props.plugin.manifest.name}
+      aria-hidden={isHiddenByDetailsCard || undefined}
+      inert={isHiddenByDetailsCard || undefined}
+      data-plugin-floating-card={props.plugin.manifest.id}
+      data-plugin-docked={resolved.docked ? "true" : "false"}
+      data-plugin-hidden={isHiddenByDetailsCard ? "true" : "false"}
+      style={
+        isHiddenByDetailsCard
+          ? { left: 0, top: 0, width: 0, height: 0, zIndex: -1 }
+          : {
+              left: activeRect.x,
+              top: activeRect.y,
+              width: activeRect.width,
+              zIndex: isDragging ? props.topZOrder + 10 : resolved.zOrder,
+            }
+      }
+      onPointerDown={() => {
+        if (!isHiddenByDetailsCard) {
+          bringToFront(key, props.plugin.manifest.defaultSize);
+        }
+      }}
+      className={cn(
+        "fixed flex flex-col overflow-hidden",
+        isHiddenByDetailsCard ? "pointer-events-none invisible" : "pointer-events-auto",
+        !isHiddenByDetailsCard &&
+          (resolved.docked
+            ? "dropdown-glass isolate contain-paint rounded-2xl"
+            : "dropdown-glass isolate contain-paint rounded-xl shadow-lg"),
+        !isHiddenByDetailsCard &&
+          resolved.docked &&
+          !isInteracting &&
+          "transition-[top,left,width] duration-150 ease-out motion-reduce:transition-none",
+        !isHiddenByDetailsCard && isDragging && "opacity-90 shadow-2xl ring-1 ring-primary/40",
+      )}
+    >
+      <div
+        role="toolbar"
+        aria-label={gt`Drag floating widget`}
+        onPointerDown={(event) => {
+          if (event.button !== 0) return;
+          if (
+            event.target instanceof HTMLElement &&
+            event.target.closest("button, [role='menuitem']")
+          ) {
+            return;
+          }
+          event.preventDefault();
+          try {
+            event.currentTarget.setPointerCapture(event.pointerId);
+          } catch {
+            // Synthetic pointer events have no active pointer to capture.
+          }
+          dragSessionRef.current = {
+            pointerId: event.pointerId,
+            startClientX: event.clientX,
+            startClientY: event.clientY,
+            originX: resolved.x,
+            originY: resolved.y,
+          };
+          setDragOffset({ dx: 0, dy: 0 });
+          props.onDragPreviewChange({
+            key,
+            fromDocked: resolved.docked,
+            x: resolved.x,
+            y: resolved.y,
+            width: resolved.width,
+            outerHeight,
+          });
+        }}
+        onPointerMove={(event) => {
+          const session = dragSessionRef.current;
+          if (session === null || session.pointerId !== event.pointerId) return;
+          const dx = event.clientX - session.startClientX;
+          const dy = event.clientY - session.startClientY;
+          setDragOffset({ dx, dy });
+          props.onDragPreviewChange({
+            key,
+            fromDocked: resolved.docked,
+            x: session.originX + dx,
+            y: session.originY + dy,
+            width: resolved.width,
+            outerHeight,
+          });
+        }}
+        onPointerUp={(event) => {
+          const session = dragSessionRef.current;
+          if (session === null || session.pointerId !== event.pointerId) return;
+          commitDrag(event.clientX - session.startClientX, event.clientY - session.startClientY);
+        }}
+        onLostPointerCapture={() => {
+          if (dragSessionRef.current !== null) {
+            commitDrag(dragOffset?.dx ?? 0, dragOffset?.dy ?? 0);
+          }
+        }}
+        className="flex h-8 shrink-0 cursor-grab items-center gap-1.5 border-b border-border/65 px-3 select-none active:cursor-grabbing [-webkit-app-region:no-drag]"
+      >
+        <GripVerticalIcon aria-hidden className="size-3 shrink-0 text-muted-foreground/55" />
+        <PluginIconGlyph
+          icon={props.plugin.manifest.icon}
+          className="size-3.5 shrink-0 text-muted-foreground"
+        />
+        <span className="min-w-0 flex-1 truncate text-xs font-medium text-foreground">
+          {props.plugin.manifest.name}
+        </span>
+        <PluginStatusBadge status={status} className="max-w-28 shrink" />
+        <Button
+          size="icon-xs"
+          variant="ghost"
+          aria-label={
+            resolved.collapsed
+              ? gt`Expand ${{ name: props.plugin.manifest.name }}`
+              : gt`Collapse ${{ name: props.plugin.manifest.name }}`
+          }
+          onClick={() => setCollapsed(key, !resolved.collapsed, props.plugin.manifest.defaultSize)}
+        >
+          {resolved.collapsed ? (
+            <ChevronUpIcon className="size-3.5" />
+          ) : (
+            <ChevronDownIcon className="size-3.5" />
+          )}
+        </Button>
+        <PluginHostActionsMenu environmentId={props.environmentId} plugin={props.plugin} />
+        <Button
+          size="icon-xs"
+          variant="ghost"
+          disabled={!canMutate}
+          aria-label={gt`Disable ${{ name: props.plugin.manifest.name }}`}
+          onClick={() => void handleCloseWidget()}
+        >
+          <XIcon className="size-3.5" />
+        </Button>
+      </div>
+
+      {/* When collapsed or hidden by details card, keep panel dimensions in an inert wrapper so running timers stay live. */}
+      <div
+        className={cn(
+          "relative w-full",
+          resolved.collapsed || isHiddenByDetailsCard
+            ? "pointer-events-none invisible h-0 overflow-hidden"
+            : "",
+        )}
+        style={
+          resolved.collapsed || isHiddenByDetailsCard ? undefined : { height: activeRect.height }
+        }
+      >
+        <div
+          style={{
+            height: activeRect.height,
+            ...(isHiddenByDetailsCard ? { width: resolved.width } : {}),
+          }}
+          inert={resolved.collapsed || isHiddenByDetailsCard || undefined}
+          aria-hidden={resolved.collapsed || isHiddenByDetailsCard || undefined}
+          className="relative w-full"
+        >
+          <PluginSandboxFrame
+            environmentId={props.environmentId}
+            plugin={props.plugin}
+            placement="floating"
+          />
+          {isInteracting ? (
+            <div aria-hidden className="absolute inset-0 z-10 bg-transparent" />
+          ) : null}
+        </div>
+        {!resolved.collapsed ? (
+          <div
+            role="presentation"
+            onPointerDown={(event) => {
+              if (event.button !== 0) return;
+              event.preventDefault();
+              event.stopPropagation();
+              try {
+                event.currentTarget.setPointerCapture(event.pointerId);
+              } catch {
+                // Synthetic pointer events have no active pointer to capture.
+              }
+              resizeSessionRef.current = {
+                pointerId: event.pointerId,
+                startClientX: event.clientX,
+                startClientY: event.clientY,
+                originWidth: resolved.width,
+                originHeight: resolved.height,
+              };
+              setResizeDelta({ dw: 0, dh: 0 });
+            }}
+            onPointerMove={(event) => {
+              const session = resizeSessionRef.current;
+              if (session === null || session.pointerId !== event.pointerId) return;
+              setResizeDelta({
+                dw: resolved.docked ? 0 : event.clientX - session.startClientX,
+                dh: event.clientY - session.startClientY,
+              });
+            }}
+            onPointerUp={(event) => {
+              const session = resizeSessionRef.current;
+              if (session === null || session.pointerId !== event.pointerId) return;
+              commitResize(
+                resolved.docked ? 0 : event.clientX - session.startClientX,
+                event.clientY - session.startClientY,
+              );
+            }}
+            onLostPointerCapture={() => {
+              if (resizeSessionRef.current !== null) {
+                commitResize(resizeDelta?.dw ?? 0, resizeDelta?.dh ?? 0);
+              }
+            }}
+            className={
+              resolved.docked
+                ? "absolute inset-x-3 bottom-0 z-20 h-2 cursor-ns-resize"
+                : "absolute right-0 bottom-0 z-20 size-3.5 cursor-nwse-resize"
+            }
+          />
+        ) : null}
+      </div>
+    </section>
+  );
+}
+
+export function PluginFloatingWidgets(props: {
+  readonly environmentId: EnvironmentId;
+  readonly plugins: ReadonlyArray<PluginSummary>;
+}) {
+  const nativeTitlebarHeight = useNativeTitlebarHeight();
+  const minY = Math.max(VIEWPORT_MARGIN, nativeTitlebarHeight);
+  const rightColumnAnchor = usePluginLayoutStore((s) => s.rightColumnAnchor);
+  const floatingByKey = usePluginLayoutStore((s) => s.floatingByKey);
+  const dockedOrder = usePluginLayoutStore((s) => s.dockedOrder);
+  const topZOrder = usePluginLayoutStore((s) => s.topZOrder);
+  const [dragPreview, setDragPreview] = useState<ActiveDragPreview | null>(null);
+  const [viewport, setViewport] = useState(() =>
+    typeof window === "undefined"
+      ? { width: 1280, height: 800 }
+      : { width: window.innerWidth, height: window.innerHeight },
+  );
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tracks viewport resizes to keep floating plugin widgets within bounds
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    const update = () => setViewport({ width: window.innerWidth, height: window.innerHeight });
+    return observeResize(document.documentElement, update);
+  }, []);
+
+  if (props.plugins.length === 0) return null;
+
+  const dockedEntries =
+    rightColumnAnchor === null
+      ? []
+      : props.plugins
+          .map((plugin, index) => ({
+            plugin,
+            index,
+            key: pluginInstanceKey(props.environmentId, plugin.manifest.id),
+          }))
+          .filter((entry) => isWidgetDocked(floatingByKey[entry.key], rightColumnAnchor))
+          .toSorted((left, right) => {
+            const leftIdx = dockedOrder.indexOf(left.key);
+            const rightIdx = dockedOrder.indexOf(right.key);
+            if (leftIdx !== -1 && rightIdx !== -1) return leftIdx - rightIdx;
+            if (leftIdx !== -1) return -1;
+            if (rightIdx !== -1) return 1;
+            return left.index - right.index;
+          });
+
+  const dockedSlots: Array<DockedWidgetSlot> = [];
+  const dockedSlotByKey = new Map<string, DockedWidgetSlot>();
+  if (rightColumnAnchor !== null) {
+    let cursorY = rightColumnAnchor.startY;
+    const maxBodyHeight = Math.max(
+      160,
+      viewport.height - minY - WIDGET_HEADER_HEIGHT - VIEWPORT_MARGIN,
+    );
+    for (const entry of dockedEntries) {
+      const saved = floatingByKey[entry.key];
+      const baseHeight = saved?.height ?? entry.plugin.manifest.defaultSize?.height ?? 220;
+      const remainingHeight = rightColumnAnchor.columnBottom - cursorY - WIDGET_HEADER_HEIGHT;
+      const ceiling = Math.min(800, maxBodyHeight, Math.max(160, remainingHeight));
+      const bodyHeight = Math.round(Math.min(Math.max(160, baseHeight), ceiling));
+      const collapsed = saved?.collapsed ?? false;
+      const outerHeight = collapsed ? WIDGET_HEADER_HEIGHT : bodyHeight + WIDGET_HEADER_HEIGHT;
+      const slot: DockedWidgetSlot = {
+        key: entry.key,
+        x: rightColumnAnchor.left,
+        y: cursorY,
+        width: rightColumnAnchor.width,
+        height: bodyHeight,
+        outerHeight,
+      };
+      dockedSlots.push(slot);
+      dockedSlotByKey.set(entry.key, slot);
+      cursorY += outerHeight + DOCK_GAP_PX;
+    }
+  }
+
+  const orderedDockedKeys = dockedSlots.map((slot) => slot.key);
+  const snapTarget = computeSnapTarget(rightColumnAnchor, dockedSlots, dragPreview);
+
+  return (
+    <>
+      {rightColumnAnchor !== null && snapTarget !== null ? (
+        <>
+          {dragPreview !== null && !dragPreview.fromDocked ? (
+            <div
+              aria-hidden
+              data-plugin-snap-preview
+              style={{
+                left: rightColumnAnchor.left,
+                top: Math.max(rightColumnAnchor.columnTop, snapTarget.lineY + 2),
+                width: rightColumnAnchor.width,
+                height: Math.min(dragPreview.outerHeight, 260),
+                zIndex: topZOrder + 5,
+              }}
+              className="pointer-events-none fixed rounded-2xl border-2 border-dashed border-primary/60 bg-primary/8"
+            />
+          ) : null}
+          <div
+            aria-hidden
+            data-plugin-drop-indicator
+            style={{
+              left: rightColumnAnchor.left + 8,
+              top: snapTarget.lineY - 1,
+              width: Math.max(24, rightColumnAnchor.width - 16),
+              zIndex: topZOrder + 15,
+            }}
+            className="pointer-events-none fixed h-0.5 rounded-full bg-primary shadow-sm"
+          />
+        </>
+      ) : null}
+      {props.plugins.map((plugin, index) => {
+        const key = pluginInstanceKey(props.environmentId, plugin.manifest.id);
+        return (
+          <FloatingWidgetCard
+            key={key}
+            environmentId={props.environmentId}
+            plugin={plugin}
+            index={index}
+            viewport={viewport}
+            minY={minY}
+            rightColumnAnchor={rightColumnAnchor}
+            dockedSlot={dockedSlotByKey.get(key)}
+            dockedSlots={dockedSlots}
+            orderedDockedKeys={orderedDockedKeys}
+            topZOrder={topZOrder}
+            onDragPreviewChange={setDragPreview}
+          />
+        );
+      })}
+    </>
+  );
+}

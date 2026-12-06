@@ -1,15 +1,16 @@
 import { useGT } from "gt-react";
-import type {
-  EditorId,
-  EnvironmentId,
-  IssueTrackerKind,
-  PreviewAnnotationPayload,
-  ProjectId,
-  ProjectScript,
-  ResolvedKeybindingsConfig,
-  ScopedThreadRef,
-  ThreadLinkedPullRequest,
-  ThreadPullRequestLink,
+import {
+  PluginId,
+  type EditorId,
+  type EnvironmentId,
+  type IssueTrackerKind,
+  type PreviewAnnotationPayload,
+  type ProjectId,
+  type ProjectScript,
+  type ResolvedKeybindingsConfig,
+  type ScopedThreadRef,
+  type ThreadLinkedPullRequest,
+  type ThreadPullRequestLink,
 } from "@t3tools/contracts";
 import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 import { lazy, Suspense } from "react";
@@ -27,6 +28,7 @@ import { IssueDetailPanel } from "../issue/IssueDetailPanel";
 import { getConfiguredPreviewUrls } from "../preview/previewEmptyStateLogic";
 import { pullRequestPanelContext } from "../pullRequest/pullRequestDetail.logic";
 import { PullRequestDetailPanel } from "../pullRequest/PullRequestDetailPanel";
+import { PluginRightPanelSurface } from "../plugins/PluginRightPanelSurface";
 import { PullRequestDetailGhost } from "../pullRequest/PullRequestGhosts";
 import { PullRequestsUnavailableState } from "../pullRequest/PullRequestsUnavailableState";
 import { ThreadPullRequestsPanel } from "../pullRequest/ThreadPullRequestsPanel";
@@ -270,6 +272,14 @@ export function RightPanelSurfaceContent(props: {
             }}
           />
         </Suspense>
+      );
+    case "plugin":
+      return (
+        <PluginRightPanelSurface
+          key={`${props.environmentId}:${surface.id}`}
+          environmentId={props.environmentId}
+          pluginId={PluginId.make(surface.pluginId)}
+        />
       );
     case "files":
     case "file": {

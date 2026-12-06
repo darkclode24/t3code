@@ -1,6 +1,7 @@
 import { expect, it } from "@effect/vitest";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import {
+  BotId,
   CommandId,
   EnvironmentId,
   EventId,
@@ -85,6 +86,14 @@ it("stamps authoritative provenance on commands that create threads or messages"
       workflow: "fix",
       step: "write",
     },
+    // Nor a bot binding forged from the client.
+    bot: {
+      botId: BotId.make("reviewer"),
+      revisionId: "rev-1",
+      name: "Reviewer",
+      icon: "bot",
+      color: "blue",
+    },
   };
 
   const stamped = ThreadManagementService.withCreationProvenance(command, {
@@ -99,6 +108,7 @@ it("stamps authoritative provenance on commands that create threads or messages"
   expect(stamped).not.toHaveProperty("delegatedFrom");
   expect(stamped).not.toHaveProperty("initialMessage");
   expect(stamped).not.toHaveProperty("workflowRun");
+  expect(stamped).not.toHaveProperty("bot");
 });
 
 const layerReceiptsTest = CommandReceiptStore.layer.pipe(

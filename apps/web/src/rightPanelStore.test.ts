@@ -681,4 +681,92 @@ describe("rightPanelStore", () => {
     expect(surfaceIds()).toEqual(["terminal:term-1", "diff", "browser:tab-a", "browser:tab-b"]);
     expect(store.getUserActionRevision(refA)).toBe(revision);
   });
+
+  it("persists and migrates plugin surfaces, rejecting missing or empty pluginId", async () => {
+    const store = useRightPanelStore.getState();
+    store.openPlugin(refA, "pomodoro-timer");
+    await reloadRightPanelStore();
+    expect(selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, refA)).toEqual({
+      isOpen: true,
+      activeSurfaceId: "plugin:pomodoro-timer",
+      surfaces: [{ id: "plugin:pomodoro-timer", kind: "plugin", pluginId: "pomodoro-timer" }],
+    });
+
+    const migrated = migratePersistedRightPanelState({
+      byThreadKey: {
+        "env-1:thread-A": {
+          isOpen: true,
+          activeSurfaceId: "plugin:stale-id",
+          surfaces: [
+            { id: "plugin:stale-id", kind: "plugin", pluginId: "timer" },
+            { id: "plugin:empty", kind: "plugin", pluginId: "" },
+            { id: "plugin:missing", kind: "plugin" },
+            { id: "plugin:number", kind: "plugin", pluginId: 42 },
+            { id: "diff", kind: "diff" },
+          ],
+        },
+      },
+    });
+    expect(selectThreadRightPanelState(migrated.byThreadKey, refA)).toEqual({
+      isOpen: true,
+      activeSurfaceId: "plugin:timer",
+      surfaces: [
+        { id: "plugin:timer", kind: "plugin", pluginId: "timer" },
+        { id: "diff", kind: "diff" },
+      ],
+    });
+  });
+
+  it("opens plugin surfaces manually or automatically and reconciles disabled plugins", () => {
+    const store = useRightPanelStore.getState();
+    const initialRevision = store.getUserActionRevision(refA);
+
+    store.openPlugin(refA, "alpha", true);
+    expect(store.getUserActionRevision(refA)).toBe(initialRevision);
+    expect(selectActiveRightPanelSurface(useRightPanelStore.getState().byThreadKey, refA)).toEqual({
+      id: "plugin:alpha",
+      kind: "plugin",
+      pluginId: "alpha",
+    });
+
+    store.open(refA, "diff");
+    const afterManualDiff = store.getUserActionRevision(refA);
+    store.openPlugin(refA, "alpha");
+    expect(store.getUserActionRevision(refA)).toBeGreaterThan(afterManualDiff);
+    expect(selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, refA)).toEqual({
+      isOpen: true,
+      activeSurfaceId: "plugin:alpha",
+      surfaces: [
+        { id: "plugin:alpha", kind: "plugin", pluginId: "alpha" },
+        { id: "diff", kind: "diff" },
+      ],
+    });
+
+    const revisionBeforeReconcile = store.getUserActionRevision(refA);
+    const unchangedByThreadKey = useRightPanelStore.getState().byThreadKey;
+    store.reconcilePluginSurfaces(refA, ["alpha", "beta"]);
+    expect(useRightPanelStore.getState().byThreadKey).toBe(unchangedByThreadKey);
+
+    store.openPlugin(refA, "beta");
+    const revisionAfterBeta = store.getUserActionRevision(refA);
+    store.reconcilePluginSurfaces(refA, ["alpha"]);
+    expect(store.getUserActionRevision(refA)).toBe(revisionAfterBeta);
+    expect(selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, refA)).toEqual({
+      isOpen: true,
+      activeSurfaceId: "diff",
+      surfaces: [
+        { id: "plugin:alpha", kind: "plugin", pluginId: "alpha" },
+        { id: "diff", kind: "diff" },
+      ],
+    });
+
+    store.closeSurface(refA, "diff");
+    store.reconcilePluginSurfaces(refA, []);
+    expect(selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, refA)).toEqual({
+      isOpen: false,
+      activeSurfaceId: null,
+      surfaces: [],
+    });
+    expect(revisionBeforeReconcile).toBeGreaterThan(initialRevision);
+  });
 });

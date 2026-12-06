@@ -7,6 +7,8 @@ import { OrchestratorToolkit } from "./toolkits/orchestrator/tools.ts";
 import { ProjectToolkit } from "./toolkits/project/tools.ts";
 import { ThreadToolkit } from "./toolkits/thread/tools.ts";
 import { ThemeToolkit } from "./toolkits/theme/tools.ts";
+import { PluginToolkit } from "./toolkits/plugins/tools.ts";
+import { BotsToolkit } from "./toolkits/bots/tools.ts";
 
 it("drops JSON noise, merges tagged unions, and keeps null where it is required", () => {
   const Every = Schema.Struct({ ms: Schema.Int });
@@ -59,8 +61,26 @@ it("advertises only string enum values, which Gemini requires", () => {
     }
   };
   collect(advertisedJsonSchema(ThemeToolkit.tools.t3_theme_set));
+  collect(advertisedJsonSchema(PluginToolkit.tools.t3_plugin));
+  collect(advertisedJsonSchema(BotsToolkit.tools.t3_bot));
+  collect(advertisedJsonSchema(BotsToolkit.tools.t3_bot_launch));
 
   expect(enumValues.filter((value) => typeof value !== "string")).toEqual([]);
+});
+
+it("keeps t3_plugin, t3_bot, and t3_bot_launch advertised schemas safely under Antigravity's inline limit", () => {
+  for (const tool of [
+    PluginToolkit.tools.t3_plugin,
+    BotsToolkit.tools.t3_bot,
+    BotsToolkit.tools.t3_bot_launch,
+  ]) {
+    const serialized = JSON.stringify({
+      name: tool.name,
+      description: tool.description,
+      inputSchema: advertisedJsonSchema(tool),
+    });
+    expect(Buffer.byteLength(serialized, "utf8")).toBeLessThan(8_000);
+  }
 });
 
 const advertisedOptions = (

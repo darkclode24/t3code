@@ -29,6 +29,7 @@ export type SettingsPath =
   | "/settings/snap-shot"
   | "/settings/providers"
   | "/settings/tools"
+  | "/settings/plugins"
   | "/settings/threads"
   | "/settings/browser"
   | "/settings/devices"
@@ -65,6 +66,8 @@ export interface SettingsSearchItem {
   readonly secretProvidersOnly?: boolean;
   /** Shown only where the Labs MCP gateway is on. */
   readonly mcpGatewayOnly?: boolean;
+  /** Shown only where the environment supports live plugins. */
+  readonly livePluginsOnly?: boolean;
   readonly cloudOnly?: boolean;
   readonly environmentOnly?: boolean;
   readonly providerSettingsOnly?: boolean;
@@ -98,6 +101,7 @@ export interface SettingsSearchAvailability {
   readonly hasPrimaryEnvironment?: boolean;
   readonly hasSecretProvidersEnvironment?: boolean;
   readonly hasMcpGatewayEnvironment?: boolean;
+  readonly hasLivePluginsEnvironment?: boolean;
 }
 
 export const SETTINGS_SECTION_LABELS: Readonly<Record<SettingsPath, string>> = {
@@ -115,6 +119,7 @@ export const SETTINGS_SECTION_LABELS: Readonly<Record<SettingsPath, string>> = {
   "/settings/devices": msg("Devices"),
   "/settings/scheduled-tasks": msg("Scheduled tasks"),
   "/settings/tools": msg("Tools"),
+  "/settings/plugins": msg("Plugins"),
   "/settings/source-control": msg("Source control & issues"),
   "/settings/worktrees": msg("Worktrees"),
   "/settings/connections": msg("Environments"),
@@ -160,6 +165,7 @@ const ALL_SETTINGS_NAV_GROUPS: ReadonlyArray<SettingsNavGroup> = [
     paths: [
       "/settings/providers",
       "/settings/tools",
+      "/settings/plugins",
       "/settings/threads",
       "/settings/browser",
       "/settings/devices",
@@ -181,16 +187,33 @@ const ALL_SETTINGS_NAV_GROUPS: ReadonlyArray<SettingsNavGroup> = [
   },
 ];
 
+export function hasLivePluginsEnvironment(
+  environments: ReadonlyArray<{
+    readonly connection: { readonly phase: EnvironmentConnectionPhase };
+    readonly serverConfig: {
+      readonly environment: { readonly capabilities: { readonly livePlugins?: boolean } };
+    } | null;
+  }>,
+): boolean {
+  return environments.some(
+    (environment) =>
+      environment.connection.phase === "connected" &&
+      environment.serverConfig?.environment.capabilities.livePlugins === true,
+  );
+}
+
 /**
- * Sidebar groups. Secrets shows only when some environment's server enables secret providers, and
- * Tools only when some environment has the Labs MCP gateway on.
+ * Sidebar groups. Secrets shows only when some environment's server enables secret providers,
+ * Tools only when some environment has the Labs MCP gateway on, and Plugins only when some
+ * environment supports live plugins.
  */
 export function settingsNavGroups(
   hasSecretProvidersEnvironment: boolean,
   hasMcpGatewayEnvironment: boolean,
+  hasLivePluginsEnvironment = false,
 ) {
   return NAV_GROUPS_BY_AVAILABILITY[
-    `${hasSecretProvidersEnvironment ? 1 : 0}${hasMcpGatewayEnvironment ? 1 : 0}`
+    `${hasSecretProvidersEnvironment ? 1 : 0}${hasMcpGatewayEnvironment ? 1 : 0}${hasLivePluginsEnvironment ? 1 : 0}`
   ]!;
 }
 
@@ -202,10 +225,14 @@ const navGroupsWithout = (hidden: ReadonlySet<string>) =>
 
 /** Built once per combination, so the sidebar gets a stable list. */
 const NAV_GROUPS_BY_AVAILABILITY: Readonly<Record<string, ReturnType<typeof navGroupsWithout>>> = {
-  "11": navGroupsWithout(new Set()),
-  "10": navGroupsWithout(new Set(["/settings/tools"])),
-  "01": navGroupsWithout(new Set(["/settings/secrets"])),
-  "00": navGroupsWithout(new Set(["/settings/secrets", "/settings/tools"])),
+  "111": navGroupsWithout(new Set()),
+  "110": navGroupsWithout(new Set(["/settings/plugins"])),
+  "101": navGroupsWithout(new Set(["/settings/tools"])),
+  "100": navGroupsWithout(new Set(["/settings/tools", "/settings/plugins"])),
+  "011": navGroupsWithout(new Set(["/settings/secrets"])),
+  "010": navGroupsWithout(new Set(["/settings/secrets", "/settings/plugins"])),
+  "001": navGroupsWithout(new Set(["/settings/secrets", "/settings/tools"])),
+  "000": navGroupsWithout(new Set(["/settings/secrets", "/settings/tools", "/settings/plugins"])),
 };
 
 export function keybindingSearchAnchorId<Command extends KeybindingCommand>(command: Command) {
@@ -1606,6 +1633,17 @@ const SETTINGS_SEARCH_ITEMS = [
     secretProvidersOnly: true,
   },
   {
+    id: "live-plugins",
+    title: msg("Plugins"),
+    to: "/settings/plugins",
+    livePluginsOnly: true,
+    searchTerms: [
+      msg(
+        "live window plugins widgets pomodoro timer floating status bar right panel sidebar inspect creator",
+      ),
+    ],
+  },
+  {
     id: "archive",
     title: msg("Archived threads"),
     to: "/settings/archived",
@@ -1638,6 +1676,7 @@ const SETTINGS_CATEGORY_SCOPES: Readonly<Record<SettingsPath, SettingsSearchScop
   "/settings/secrets": null,
   "/settings/scheduled-tasks": null,
   "/settings/tools": null,
+  "/settings/plugins": null,
   "/settings/maintenance": null,
   "/settings/labs": null,
   "/settings/about": null,
@@ -1781,7 +1820,8 @@ export function filterAvailableSettingsSearchItems(
       (!item.agentFeedbackOnly || availability.hasAgentFeedbackEnvironment === true) &&
       (!item.textGeneratorsOnly || availability.hasTextGeneratorsEnvironment === true) &&
       (!item.secretProvidersOnly || availability.hasSecretProvidersEnvironment === true) &&
-      (!item.mcpGatewayOnly || availability.hasMcpGatewayEnvironment === true),
+      (!item.mcpGatewayOnly || availability.hasMcpGatewayEnvironment === true) &&
+      (!item.livePluginsOnly || availability.hasLivePluginsEnvironment === true),
   );
 }
 

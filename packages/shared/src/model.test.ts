@@ -1,12 +1,16 @@
 import { describe, expect, it } from "vite-plus/test";
-import { ProviderInstanceId, type ModelCapabilities } from "@t3tools/contracts";
+import { ProviderDriverKind, ProviderInstanceId, type ModelCapabilities } from "@t3tools/contracts";
 
 import {
   applyClaudePromptEffortPrefix,
+  applyReasoningLevelToModelSelection,
   buildExplicitProviderOptionSelectionsFromDescriptors,
   createModelCapabilities,
   createModelSelection,
+  DEFAULT_VARIANT_CHOICE_ID,
   getProviderOptionDescriptors,
+  getReasoningSelectDescriptor,
+  getSelectableReasoningChoices,
   readCustomModelEntries,
   modelSelectionsEqual,
   pickModelSelection,
@@ -195,5 +199,101 @@ describe("withImplicitFastModeDefault", () => {
     expect(withImplicitFastModeDefault(caps, [{ id: "fastMode", value: true }])).toEqual([
       { id: "fastMode", value: true },
     ]);
+  });
+});
+
+describe("bot reasoning level helpers", () => {
+  it("filters prompt-injected and variant default choices and applies supported levels", () => {
+    const claudeCaps = createModelCapabilities({
+      optionDescriptors: [
+        {
+          id: "effort",
+          label: "Effort",
+          type: "select",
+          promptInjectedValues: ["ultrathink"],
+          options: [
+            { id: "low", label: "Low" },
+            { id: "high", label: "High", isDefault: true },
+            { id: "ultrathink", label: "Ultrathink" },
+          ],
+        },
+      ],
+    });
+    const openCodeCaps = createModelCapabilities({
+      optionDescriptors: [
+        {
+          id: "variant",
+          label: "Reasoning",
+          type: "select",
+          options: [
+            { id: DEFAULT_VARIANT_CHOICE_ID, label: "Default" },
+            { id: "high", label: "High" },
+            { id: "max", label: "Max" },
+          ],
+        },
+      ],
+    });
+
+    const claudeDescriptor = getReasoningSelectDescriptor(claudeCaps);
+    expect(claudeDescriptor?.id).toBe("effort");
+    expect(getSelectableReasoningChoices(claudeDescriptor!).map((c) => c.id)).toEqual([
+      "low",
+      "high",
+    ]);
+
+    const openCodeDescriptor = getReasoningSelectDescriptor(openCodeCaps);
+    expect(getSelectableReasoningChoices(openCodeDescriptor!).map((c) => c.id)).toEqual([
+      "high",
+      "max",
+    ]);
+
+    const codexId = ProviderInstanceId.make("codex");
+    const claudeId = ProviderInstanceId.make("claudeAgent");
+    const providers = [
+      {
+        instanceId: codexId,
+        driver: ProviderDriverKind.make("codex"),
+        models: [{ slug: "gpt-5.4", name: "GPT-5.4", isCustom: false, capabilities: codexCaps }],
+      },
+      {
+        instanceId: claudeId,
+        driver: ProviderDriverKind.make("claudeAgent"),
+        models: [
+          {
+            slug: "claude-opus-5-5",
+            name: "Claude Opus",
+            isCustom: false,
+            capabilities: claudeCaps,
+          },
+        ],
+      },
+    ];
+
+    expect(
+      applyReasoningLevelToModelSelection(
+        createModelSelection(codexId, "gpt-5.4", [{ id: "fastMode", value: true }]),
+        providers,
+        "xhigh",
+      ),
+    ).toEqual({
+      instanceId: codexId,
+      model: "gpt-5.4",
+      options: [
+        { id: "fastMode", value: true },
+        { id: "reasoningEffort", value: "xhigh" },
+      ],
+    });
+
+    // Unsupported choice for Claude is safely ignored instead of injecting an invalid option.
+    expect(
+      applyReasoningLevelToModelSelection(
+        createModelSelection(claudeId, "claude-opus-5-5"),
+        providers,
+        "xhigh",
+      ),
+    ).toEqual({
+      instanceId: claudeId,
+      model: "claude-opus-5-5",
+    });
   });
 });

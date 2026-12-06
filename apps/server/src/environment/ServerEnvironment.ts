@@ -313,6 +313,8 @@ export const make = Effect.gen(function* () {
       shellOlderSettled: true,
       htmlPreviewTheme: true,
       agentFeedback: true,
+      livePlugins: true,
+      bots: true,
     },
   };
 

@@ -64,6 +64,34 @@ import {
 import { SecretSourceCheckResult } from "./settingsSecretValue.ts";
 import { SecretReference } from "./secretReference.ts";
 import {
+  PluginBundle,
+  PluginCatalogSnapshot,
+  PluginOperationError,
+  PluginStateRecord,
+  PluginsDeleteInput,
+  PluginsDeleteResult,
+  PluginsReadInput,
+  PluginsReadStateInput,
+  PluginsReportErrorInput,
+  PluginsReportErrorResult,
+  PluginsSetStateInput,
+  PluginsSetStateResult,
+  PluginsUpsertInput,
+  PluginsUpsertResult,
+} from "./plugins.ts";
+import {
+  BotCatalogSnapshot,
+  BotDefinition,
+  BotOperationError,
+  BotsDeleteInput,
+  BotsDeleteResult,
+  BotsReadInput,
+  BotsRestoreStarterResult,
+  BotsUpsertInput,
+  BotsUpsertResult,
+} from "./bots.ts";
+import { BotsLaunchInput, BotsLaunchResult } from "./botLaunch.ts";
+import {
   ProviderAuthCancelInput,
   ProviderAuthCompleteInput,
   ProviderAuthState,
@@ -784,6 +812,21 @@ export const WS_METHODS = {
   subscribeServerLifecycle: "subscribeServerLifecycle",
   subscribeAuthAccess: "subscribeAuthAccess",
   subscribeResourceTelemetry: "subscribeResourceTelemetry",
+
+  pluginsSubscribe: "plugins.subscribe",
+  pluginsRead: "plugins.read",
+  pluginsReadState: "plugins.readState",
+  pluginsUpsert: "plugins.upsert",
+  pluginsDelete: "plugins.delete",
+  pluginsSetState: "plugins.setState",
+  pluginsReportError: "plugins.reportError",
+
+  botsSubscribe: "bots.subscribe",
+  botsRead: "bots.read",
+  botsUpsert: "bots.upsert",
+  botsDelete: "bots.delete",
+  botsRestoreStarter: "bots.restoreStarter",
+  botsLaunch: "bots.launch",
 } as const;
 
 const WsServerUpsertKeybindingRpc = Rpc.make(WS_METHODS.serverUpsertKeybinding, {
@@ -2660,6 +2703,90 @@ const WsSubscribeResourceTelemetryRpc = Rpc.make(WS_METHODS.subscribeResourceTel
   stream: true,
 });
 
+const WsPluginsSubscribeRpc = Rpc.make(WS_METHODS.pluginsSubscribe, {
+  payload: Schema.Struct({}),
+  success: PluginCatalogSnapshot,
+  error: Schema.Union([PluginOperationError, EnvironmentAuthorizationError]),
+  stream: true,
+});
+
+const WsPluginsReadRpc = Rpc.make(WS_METHODS.pluginsRead, {
+  payload: PluginsReadInput,
+  success: PluginBundle,
+  error: Schema.Union([PluginOperationError, EnvironmentAuthorizationError]),
+});
+
+const WsPluginsReadStateRpc = Rpc.make(WS_METHODS.pluginsReadState, {
+  payload: PluginsReadStateInput,
+  success: PluginStateRecord,
+  error: Schema.Union([PluginOperationError, EnvironmentAuthorizationError]),
+});
+
+const WsPluginsUpsertRpc = Rpc.make(WS_METHODS.pluginsUpsert, {
+  payload: PluginsUpsertInput,
+  success: PluginsUpsertResult,
+  error: Schema.Union([PluginOperationError, EnvironmentAuthorizationError]),
+});
+
+const WsPluginsDeleteRpc = Rpc.make(WS_METHODS.pluginsDelete, {
+  payload: PluginsDeleteInput,
+  success: PluginsDeleteResult,
+  error: Schema.Union([PluginOperationError, EnvironmentAuthorizationError]),
+});
+
+const WsPluginsSetStateRpc = Rpc.make(WS_METHODS.pluginsSetState, {
+  payload: PluginsSetStateInput,
+  success: PluginsSetStateResult,
+  error: Schema.Union([PluginOperationError, EnvironmentAuthorizationError]),
+});
+
+const WsPluginsReportErrorRpc = Rpc.make(WS_METHODS.pluginsReportError, {
+  payload: PluginsReportErrorInput,
+  success: PluginsReportErrorResult,
+  error: Schema.Union([PluginOperationError, EnvironmentAuthorizationError]),
+});
+
+const WsBotsSubscribeRpc = Rpc.make(WS_METHODS.botsSubscribe, {
+  payload: Schema.Struct({}),
+  success: BotCatalogSnapshot,
+  error: Schema.Union([BotOperationError, EnvironmentAuthorizationError]),
+  stream: true,
+});
+
+const WsBotsReadRpc = Rpc.make(WS_METHODS.botsRead, {
+  payload: BotsReadInput,
+  success: BotDefinition,
+  error: Schema.Union([BotOperationError, EnvironmentAuthorizationError]),
+});
+
+const WsBotsUpsertRpc = Rpc.make(WS_METHODS.botsUpsert, {
+  payload: BotsUpsertInput,
+  success: BotsUpsertResult,
+  error: Schema.Union([BotOperationError, EnvironmentAuthorizationError]),
+});
+
+const WsBotsDeleteRpc = Rpc.make(WS_METHODS.botsDelete, {
+  payload: BotsDeleteInput,
+  success: BotsDeleteResult,
+  error: Schema.Union([BotOperationError, EnvironmentAuthorizationError]),
+});
+
+const WsBotsRestoreStarterRpc = Rpc.make(WS_METHODS.botsRestoreStarter, {
+  payload: Schema.Struct({}),
+  success: BotsRestoreStarterResult,
+  error: Schema.Union([BotOperationError, EnvironmentAuthorizationError]),
+});
+
+const WsBotsLaunchRpc = Rpc.make(WS_METHODS.botsLaunch, {
+  payload: BotsLaunchInput,
+  success: BotsLaunchResult,
+  error: Schema.Union([
+    BotOperationError,
+    OrchestrationV2ThreadLaunchError,
+    EnvironmentAuthorizationError,
+  ]),
+});
+
 export class RpcScopeAuthorization extends RpcMiddleware.Service<RpcScopeAuthorization>()(
   "t3/contracts/RpcScopeAuthorization",
   { error: EnvironmentAuthorizationError },
@@ -2917,6 +3044,19 @@ export const WsRpcGroup = RpcGroup.make(
   WsSubscribeServerLifecycleRpc,
   WsSubscribeAuthAccessRpc,
   WsSubscribeResourceTelemetryRpc,
+  WsPluginsSubscribeRpc,
+  WsPluginsReadRpc,
+  WsPluginsReadStateRpc,
+  WsPluginsUpsertRpc,
+  WsPluginsDeleteRpc,
+  WsPluginsSetStateRpc,
+  WsPluginsReportErrorRpc,
+  WsBotsSubscribeRpc,
+  WsBotsReadRpc,
+  WsBotsUpsertRpc,
+  WsBotsDeleteRpc,
+  WsBotsRestoreStarterRpc,
+  WsBotsLaunchRpc,
   WsOrchestrationV2DispatchCommandRpc,
   WsOrchestrationV2GetWorkflowScriptRpc,
   WsOrchestrationV2GetNativeChildWorkRpc,

@@ -730,6 +730,14 @@
     "./assistantInsights": {
       "types": "./src/assistantInsights.ts",
       "import": "./src/assistantInsights.ts"
+    },
+    "./pluginSandbox": {
+      "types": "./src/pluginSandbox.ts",
+      "import": "./src/pluginSandbox.ts"
+    },
+    "./pomodoroStarter": {
+      "types": "./src/pomodoroStarter.ts",
+      "import": "./src/pomodoroStarter.ts"
     }
   },
   "scripts": {

@@ -1,5 +1,6 @@
 import { assert, it } from "@effect/vitest";
 import {
+  BotId,
   ContextTransferId,
   EnvironmentId,
   MessageId,
@@ -247,6 +248,23 @@ it.effect("marks only requested forks as side chats and inherits parent permissi
     const forkOfSideChat = yield* planFork(sourceRun, sideChatProjection);
     assert.isUndefined(forkOfSideChat.targetThread.lineage.sideChat);
     assert.equal(forkOfSideChat.targetThread.runtimeMode, "full-access");
+
+    const botBinding = {
+      botId: BotId.make("reviewer"),
+      revisionId: "rev-123",
+      name: "Reviewer",
+      icon: "bot" as const,
+      color: "blue" as const,
+    };
+    const botSourceBase = makeSourceProjection(sourceRun);
+    const botSourceProjection = {
+      ...botSourceBase,
+      thread: { ...botSourceBase.thread, bot: botBinding },
+    };
+    const normalBotFork = yield* planFork(sourceRun, botSourceProjection);
+    assert.deepEqual(normalBotFork.targetThread.bot, botBinding);
+    const sideChatBotFork = yield* planFork(sourceRun, botSourceProjection, { sideChat: true });
+    assert.isUndefined(sideChatBotFork.targetThread.bot);
 
     const nested = yield* planFork(sourceRun, sideChatProjection, { sideChat: true }).pipe(
       Effect.flip,

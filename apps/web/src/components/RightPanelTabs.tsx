@@ -16,15 +16,17 @@ import {
   threadPullRequestKeysEqual,
   visibleThreadPullRequests,
 } from "@t3tools/client-runtime/thread-pull-requests";
-import type {
-  ContextMenuItem,
-  EnvironmentId,
-  IssueTrackerKind,
-  PreviewSessionSnapshot,
-  ProjectId,
-  PullRequestState,
-  ResolvedKeybindingsConfig,
-  ThreadId,
+import {
+  PluginId,
+  type ContextMenuItem,
+  type EnvironmentId,
+  type IssueTrackerKind,
+  type PluginSummary,
+  type PreviewSessionSnapshot,
+  type ProjectId,
+  type PullRequestState,
+  type ResolvedKeybindingsConfig,
+  type ThreadId,
 } from "@t3tools/contracts";
 import { getTerminalLabel } from "@t3tools/shared/terminalLabelsCopy";
 import { formatSubagentDisplayTitle } from "@t3tools/client-runtime/state/subagent-display";
@@ -91,8 +93,10 @@ import { AndroidIcon, AppleIcon } from "~/components/Icons";
 import { Kbd } from "~/components/ui/kbd";
 import {
   Menu,
+  MenuGroupLabel,
   MenuItem,
   MenuPopup,
+  MenuSeparator,
   MenuShortcut,
   MenuSub,
   MenuSubPopup,
@@ -126,6 +130,8 @@ import { PullRequestGlyph } from "~/components/pullRequest/pullRequestIcons";
 import { observeResize } from "~/lib/observeResize";
 import { surfaceShortcutKey } from "~/lib/surfaceShortcutKey";
 import { SharedTooltipTrigger } from "~/components/ui/shared-tooltip";
+import { PluginIconGlyph } from "./plugins/pluginIcons";
+import { useEnvironmentPluginCatalog } from "./plugins/pluginLayoutStore";
 
 export interface RightPanelTabsHandle {
   closeSelectedTabs: () => boolean;
@@ -178,6 +184,7 @@ export interface RightPanelTabsProps {
   onAddDevice: () => void;
   /** Absent where side chats are not offered. */
   onAddSideChat?: (() => void) | undefined;
+  onAddPlugin?: ((pluginId: PluginId) => void) | undefined;
   browserAvailable: boolean;
   terminalAvailable: boolean;
   diffAvailable: boolean;
@@ -362,6 +369,8 @@ function RightPanelEmptyState(props: {
   onAddDevice: () => void;
   /** Absent where side chats are not offered. */
   onAddSideChat?: (() => void) | undefined;
+  plugins?: ReadonlyArray<PluginSummary>;
+  onAddPlugin?: ((pluginId: PluginId) => void) | undefined;
   browserAvailable: boolean;
   terminalAvailable: boolean;
   diffAvailable: boolean;
@@ -607,6 +616,24 @@ function RightPanelEmptyState(props: {
               />
             ),
           )}
+          {props.plugins && props.plugins.length > 0 && props.onAddPlugin ? (
+            <div className="mt-3 border-t border-border/60 pt-2.5">
+              <div className="mb-1 px-2.5 text-xs font-medium text-muted-foreground">
+                <T>Plugins</T>
+              </div>
+              {props.plugins.map((plugin) => (
+                <button
+                  key={plugin.manifest.id}
+                  type="button"
+                  onClick={() => props.onAddPlugin?.(plugin.manifest.id)}
+                  className="flex h-8 w-full cursor-pointer items-center gap-2.5 rounded-(--control-radius) px-2.5 text-left text-sm transition-colors hover:bg-accent/60"
+                >
+                  <PluginIconGlyph icon={plugin.manifest.icon} className="size-4 shrink-0" />
+                  <span className="min-w-0 flex-1 truncate">{plugin.manifest.name}</span>
+                </button>
+              ))}
+            </div>
+          ) : null}
         </div>
       </div>
     </div>
@@ -618,6 +645,7 @@ function surfaceTitle(
   sessions: Readonly<Record<string, PreviewSessionSnapshot>>,
   terminalLabelsById: ReadonlyMap<string, string>,
   resolve: MessageResolver = m,
+  pluginsById?: ReadonlyMap<string, PluginSummary>,
 ): string {
   switch (surface.kind) {
     case "diff":
@@ -647,6 +675,8 @@ function surfaceTitle(
       return resolve(msg("Thread"));
     case "workflow-run":
       return surface.title;
+    case "plugin":
+      return pluginsById?.get(surface.pluginId)?.manifest.name ?? surface.pluginId;
     case "linked-thread":
       return linkedThreadTitle(surface, resolve(msg`Thread on ${{ label: surface.label }}`));
     case "preview": {
@@ -701,6 +731,7 @@ function SurfaceIcon({
   theme,
   environmentId,
   pullRequestStatusSeed,
+  pluginsById,
 }: {
   surface: RightPanelSurface;
   previewUrl: string | null;
@@ -708,6 +739,7 @@ function SurfaceIcon({
   theme: "light" | "dark";
   environmentId: EnvironmentId | null;
   pullRequestStatusSeed: PullRequestTabStatusSeed | undefined;
+  pluginsById?: ReadonlyMap<string, PluginSummary> | undefined;
 }) {
   switch (surface.kind) {
     case "preview":
@@ -745,6 +777,13 @@ function SurfaceIcon({
       return <MessagesSquare className="size-3 shrink-0" />;
     case "workflow-run":
       return <WorkflowIcon className="size-3 shrink-0" />;
+    case "plugin":
+      return (
+        <PluginIconGlyph
+          icon={pluginsById?.get(surface.pluginId)?.manifest.icon ?? "puzzle"}
+          className="size-3 shrink-0"
+        />
+      );
     case "device":
       return surface.target?.platform === "ios" ? (
         <AppleIcon className="size-3 shrink-0" />
@@ -1021,6 +1060,7 @@ function RightPanelTab(
     theme: "light" | "dark";
     environmentId: EnvironmentId | null;
     pullRequestStatusSeed: PullRequestTabStatusSeed | undefined;
+    pluginsById?: ReadonlyMap<string, PluginSummary> | undefined;
     renaming: boolean;
     canRename: boolean;
     ownsDesktopTitleBar: boolean;
@@ -1080,6 +1120,7 @@ function RightPanelTab(
           theme={props.theme}
           environmentId={props.environmentId}
           pullRequestStatusSeed={props.pullRequestStatusSeed}
+          pluginsById={props.pluginsById}
         />
         {props.pending ? (
           <span
@@ -1209,6 +1250,13 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
   const ownsDesktopTitleBar = isElectron && props.mode === "inline";
   const browserProfiles = useBrowserDefaults().profiles;
   const { resolvedTheme } = useTheme();
+  const pluginCatalog = useEnvironmentPluginCatalog(props.environmentId);
+  const pluginsById = new Map(
+    pluginCatalog.plugins.map((plugin) => [plugin.manifest.id, plugin] as const),
+  );
+  const enabledRightPanelPlugins = pluginCatalog.plugins.filter(
+    (plugin) => plugin.manifest.enabled && plugin.manifest.placement === "right-panel",
+  );
   const tabListRef = useRef<HTMLDivElement>(null);
   const addSurfaceTriggerRef = useRef<HTMLButtonElement>(null);
   const [renamingDevice, setRenamingDevice] = useState<string | null>(null);
@@ -1350,7 +1398,9 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
         ]
       : []),
   ] as const;
-  const canAddSurface = addSurfaceActions.some((action) => action.available);
+  const canAddSurface =
+    addSurfaceActions.some((action) => action.available) ||
+    (enabledRightPanelPlugins.length > 0 && props.onAddPlugin !== undefined);
 
   if ((props.open === false || !canAddSurface) && addSurfaceMenuOpen) setAddSurfaceMenuOpen(false);
 
@@ -1600,6 +1650,7 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
                 props.previewSessions,
                 props.terminalLabelsById,
                 messages,
+                pluginsById,
               ),
             }}`
           : gt`Workspace panel`
@@ -1677,6 +1728,7 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
                         props.previewSessions,
                         props.terminalLabelsById,
                         messages,
+                        pluginsById,
                       )}
                       audio={tabAudioState(
                         previewTabId ? (props.desktopByTabId[previewTabId] ?? null) : null,
@@ -1689,6 +1741,7 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
                       theme={resolvedTheme}
                       environmentId={props.environmentId}
                       pullRequestStatusSeed={props.pullRequestStatusSeeds?.[surface.id]}
+                      pluginsById={pluginsById}
                       renaming={renamingDevice === surface.id}
                       canRename={props.onRenameDevice !== undefined}
                       ownsDesktopTitleBar={ownsDesktopTitleBar}
@@ -1773,6 +1826,23 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
                         </SurfaceMenuItem>
                       );
                     })}
+                    {enabledRightPanelPlugins.length > 0 && props.onAddPlugin ? (
+                      <>
+                        <MenuSeparator />
+                        <MenuGroupLabel>
+                          <T>Plugins</T>
+                        </MenuGroupLabel>
+                        {enabledRightPanelPlugins.map((plugin) => (
+                          <MenuItem
+                            key={plugin.manifest.id}
+                            onClick={() => props.onAddPlugin?.(plugin.manifest.id)}
+                          >
+                            <PluginIconGlyph icon={plugin.manifest.icon} />
+                            <span className="min-w-0 truncate">{plugin.manifest.name}</span>
+                          </MenuItem>
+                        ))}
+                      </>
+                    ) : null}
                   </MenuPopup>
                 </Menu>
               ) : null}
@@ -1852,6 +1922,8 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
             onAddPullRequests={props.onAddPullRequests}
             onAddDevice={props.onAddDevice}
             onAddSideChat={props.onAddSideChat}
+            plugins={enabledRightPanelPlugins}
+            onAddPlugin={props.onAddPlugin}
             browserAvailable={props.browserAvailable}
             terminalAvailable={props.terminalAvailable}
             diffAvailable={props.diffAvailable}

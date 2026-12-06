@@ -11,6 +11,93 @@ import {
 /** Codex silently truncates additionalContext values over 1,000 tokens, counted as UTF-8 bytes / 4. */
 export const CODEX_ADDITIONAL_CONTEXT_VALUE_MAX_BYTES = 4_000;
 
+/** Leave headroom under Codex's per-entry cap so wrapper overhead never triggers truncation. */
+export const CODEX_BOT_INSTRUCTION_CHUNK_MAX_BYTES = 3_900;
+
+const utf8Encoder = new TextEncoder();
+
+function utf8Bytes(value: string): number {
+  return utf8Encoder.encode(value).byteLength;
+}
+
+function splitLongTextByUtf8Bytes(text: string, maxBytes: number): ReadonlyArray<string> {
+  if (utf8Bytes(text) <= maxBytes) return [text];
+  const chunks: Array<string> = [];
+  let current = "";
+  let currentBytes = 0;
+  for (const ch of text) {
+    const chBytes = utf8Bytes(ch);
+    if (current.length > 0 && currentBytes + chBytes > maxBytes) {
+      chunks.push(current);
+      current = ch;
+      currentBytes = chBytes;
+    } else {
+      current += ch;
+      currentBytes += chBytes;
+    }
+  }
+  if (current.length > 0) chunks.push(current);
+  return chunks;
+}
+
+function splitSegmentIntoMaxBytes(
+  segment: string,
+  separator: string,
+  maxBytes: number,
+  fallbackSplit: (piece: string, limit: number) => ReadonlyArray<string>,
+): ReadonlyArray<string> {
+  if (utf8Bytes(segment) <= maxBytes) return [segment];
+  const parts = segment.split(separator);
+  const sepBytes = utf8Bytes(separator);
+  const chunks: Array<string> = [];
+  let current = "";
+  let currentBytes = 0;
+  for (const part of parts) {
+    const partBytes = utf8Bytes(part);
+    if (partBytes > maxBytes) {
+      if (current.length > 0) {
+        chunks.push(current);
+        current = "";
+        currentBytes = 0;
+      }
+      chunks.push(...fallbackSplit(part, maxBytes));
+      continue;
+    }
+    if (current.length === 0) {
+      current = part;
+      currentBytes = partBytes;
+    } else if (currentBytes + sepBytes + partBytes <= maxBytes) {
+      current += separator + part;
+      currentBytes += sepBytes + partBytes;
+    } else {
+      chunks.push(current);
+      current = part;
+      currentBytes = partBytes;
+    }
+  }
+  if (current.length > 0) chunks.push(current);
+  return chunks;
+}
+
+/**
+ * Splits bot instructions into Codex additionalContext entries strictly within
+ * `CODEX_BOT_INSTRUCTION_CHUNK_MAX_BYTES` on paragraph/line/code-point boundaries.
+ * Key prefix `t3_code_z_bot_` sorts after `t3_code_workspace`.
+ */
+export function splitBotInstructionsForCodex(
+  text: string,
+  maxBytes: number = CODEX_BOT_INSTRUCTION_CHUNK_MAX_BYTES,
+): ReadonlyArray<readonly [string, V2TurnStartParams__AdditionalContextEntry]> {
+  if (text.length === 0) return [];
+  const chunks = splitSegmentIntoMaxBytes(text, "\n\n", maxBytes, (paragraph, limit) =>
+    splitSegmentIntoMaxBytes(paragraph, "\n", limit, splitLongTextByUtf8Bytes),
+  );
+  return chunks.map((value, index) => [
+    `t3_code_z_bot_${String(index + 1).padStart(2, "0")}`,
+    { kind: "application" as const, value },
+  ]);
+}
+
 export interface T3CodeToolAvailability {
   readonly browser: boolean;
   readonly device: boolean;

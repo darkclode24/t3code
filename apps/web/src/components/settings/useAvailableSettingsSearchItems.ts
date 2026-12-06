@@ -16,6 +16,7 @@ import { isProviderSettingsEnvironmentAvailable } from "./ProviderSettingsPanel.
 import {
   filterAvailableSettingsSearchItems,
   getThreadAutoSettlementSearchAvailability,
+  hasLivePluginsEnvironment,
 } from "./settingsSearch";
 
 /** Any environment whose server enables secret providers; gates the Secrets page, nav and search. */
@@ -32,6 +33,12 @@ export function useHasMcpGatewayEnvironment() {
   return environments.some(
     (environment) => environment.serverConfig?.settings.mcpGatewayEnabled === true,
   );
+}
+
+/** Any connected environment whose server supports live window plugins; gates the Plugins page, nav and search. */
+function useHasLivePluginsEnvironment() {
+  const { environments } = useEnvironments();
+  return hasLivePluginsEnvironment(environments);
 }
 
 export function useAvailableSettingsSearchItems() {
@@ -67,6 +74,7 @@ export function useAvailableSettingsSearchItems() {
     ) === true;
   const hasSecretProvidersEnvironment = useHasSecretProvidersEnvironment();
   const hasMcpGatewayEnvironment = useHasMcpGatewayEnvironment();
+  const hasLivePluginsEnvironment = useHasLivePluginsEnvironment() === true;
   const hasThreadAutoSettlement =
     getThreadAutoSettlementSearchAvailability(environments).eligibleEnvironmentIds.length > 0;
   const primaryEnvironmentId = usePrimaryEnvironmentId();
@@ -103,5 +111,6 @@ export function useAvailableSettingsSearchItems() {
     hasPrimaryEnvironment: primaryEnvironmentId !== null,
     hasSecretProvidersEnvironment,
     hasMcpGatewayEnvironment,
+    hasLivePluginsEnvironment,
   });
 }

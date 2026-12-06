@@ -28,6 +28,7 @@ import {
   WorkspaceBreadcrumbText,
 } from "../WorkspaceBreadcrumb";
 import { WorkspacePageHeader } from "../WorkspacePageHeader";
+import { PluginStatusPills } from "../plugins/PluginStatusPills";
 import { WorkflowsEmpty } from "./WorkflowsEmpty";
 import { WorkflowInbox } from "./WorkflowInbox";
 import {
@@ -327,6 +328,7 @@ export function WorkflowsPage() {
                 </span>
               </Button>
             )}
+            <PluginStatusPills />
           </WorkspacePageHeader>
           {editing && fileEnvironmentId !== null ? (
             <Suspense

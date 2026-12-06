@@ -149,6 +149,12 @@ import * as WorkflowRuntime from "./workflows/WorkflowRuntime.ts";
 import * as SecretRequests from "./secrets/SecretRequests.ts";
 import * as FeedbackStore from "./feedback/FeedbackStore.ts";
 import * as GuestShareService from "./guest/GuestShareService.ts";
+import * as PluginService from "./plugins/PluginService.ts";
+import * as BotsCatalogService from "./bots/BotsCatalogService.ts";
+import * as BotLaunchService from "./bots/BotLaunchService.ts";
+import { BotOperationError } from "@t3tools/contracts";
+
+const isBotOperationError = Schema.is(BotOperationError);
 import {
   bufferShellLiveStream,
   coalesceShellApplicationEvents,
@@ -1610,6 +1616,9 @@ export const layerWsRpc = (
       const secretRequests = yield* SecretRequests.SecretRequests;
       const feedbackStore = yield* FeedbackStore.FeedbackStore;
       const guestShares = yield* GuestShareService.GuestShareService;
+      const plugins = yield* PluginService.PluginService;
+      const botsCatalog = yield* BotsCatalogService.BotsCatalogService;
+      const botLaunch = yield* BotLaunchService.BotLaunchService;
       const pullRequests = yield* PullRequestService.PullRequestService;
       const issues = yield* IssueService.IssueService;
       const threadIssues = yield* ThreadIssueService.ThreadIssueService;
@@ -2437,8 +2446,10 @@ export const layerWsRpc = (
                           ),
                   ),
                   Effect.map((result) => ({
-                    ...result,
+                    threadId: result.threadId,
+                    resumed: result.resumed,
                     projection: projectThreadProjectionForWire(result.projection),
+                    ...(result.sequence === undefined ? {} : { sequence: result.sequence }),
                   })),
                   Effect.catchTags({
                     AttachmentClaimError: (cause) =>
@@ -4050,6 +4061,71 @@ export const layerWsRpc = (
           Stream.unwrap(
             Effect.map(resourceTelemetry.subscribe, ({ latest, changes }) =>
               Stream.concat(Stream.make(latest), changes),
+            ),
+          ),
+        [WS_METHODS.pluginsSubscribe]: () => plugins.subscribe(),
+        [WS_METHODS.pluginsRead]: (input) => plugins.read(input.pluginId),
+        [WS_METHODS.pluginsReadState]: (input) => plugins.readState(input.pluginId),
+        [WS_METHODS.pluginsUpsert]: (input) =>
+          plugins.upsert(input).pipe(Effect.map((summary) => ({ summary }))),
+        [WS_METHODS.pluginsDelete]: (input) => plugins.delete(input.pluginId),
+        [WS_METHODS.pluginsSetState]: (input) => plugins.setState(input),
+        [WS_METHODS.pluginsReportError]: (input) =>
+          plugins.reportError({ ...input, callerKey: currentSessionId }),
+        [WS_METHODS.botsSubscribe]: () => botsCatalog.subscribe(),
+        [WS_METHODS.botsRead]: (input) => botsCatalog.read(input.botId),
+        [WS_METHODS.botsUpsert]: (input) =>
+          botsCatalog.upsert(input).pipe(Effect.map((bot) => ({ bot }))),
+        [WS_METHODS.botsDelete]: (input) => botsCatalog.delete(input.botId),
+        [WS_METHODS.botsRestoreStarter]: () =>
+          botsCatalog.restoreStarter().pipe(Effect.map((bot) => ({ bot }))),
+        [WS_METHODS.botsLaunch]: (input) =>
+          Effect.annotateCurrentSpan({
+            "bots.bot_id": input.botId,
+            "bots.launch_request_id": input.launchRequestId,
+          }).pipe(
+            Effect.andThen(
+              startup
+                .enqueueCommand(
+                  botLaunch.launch({
+                    ...input,
+                    createdBy: "user",
+                    creationSource: "web",
+                  }),
+                )
+                .pipe(
+                  Effect.tap((result) =>
+                    result.resumed
+                      ? Effect.void
+                      : analytics
+                          .record("client.thread.started", {
+                            ...originProps,
+                            workspaceStrategy: input.workspaceStrategy?.type ?? "root",
+                          })
+                          .pipe(
+                            Effect.andThen(
+                              input.initialMessage === undefined
+                                ? Effect.void
+                                : analytics.record("client.turn.requested", originProps),
+                            ),
+                            Effect.ignore,
+                          ),
+                  ),
+                  Effect.map((result) => ({
+                    threadId: result.threadId,
+                    resumed: result.resumed,
+                    projection: projectThreadProjectionForWire(result.projection),
+                    ...(result.sequence === undefined ? {} : { sequence: result.sequence }),
+                  })),
+                  Effect.mapError((cause) =>
+                    isBotOperationError(cause)
+                      ? cause
+                      : new BotOperationError({
+                          code: "not_available",
+                          message: cause.message,
+                        }),
+                  ),
+                ),
             ),
           ),
       });

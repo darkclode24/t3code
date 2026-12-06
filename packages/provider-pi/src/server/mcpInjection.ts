@@ -11,6 +11,7 @@ import {
   T3_MCP_URL_ENV,
   T3_PI_RUNTIME_MODE_ENV,
   T3_PI_MCP_EXTENSION_PATH_ENV,
+  T3_PI_BOT_INSTRUCTIONS_B64_ENV,
 } from "./mcpExtensionSource.ts";
 
 const RESERVED_PI_LAUNCH_ARGUMENTS = new Set([
@@ -263,6 +264,7 @@ export function buildPiRpcLaunch(input: {
   readonly disableExtensions?: boolean;
   readonly disableTools?: boolean;
   readonly runtimeMode?: "approval-required" | "auto-accept-edits" | "auto" | "full-access";
+  readonly botInstructions?: string | undefined;
 }): {
   readonly args: ReadonlyArray<string>;
   readonly env: NodeJS.ProcessEnv;
@@ -301,6 +303,7 @@ export function buildPiRpcLaunch(input: {
   delete environment[T3_MCP_URL_ENV];
   delete environment[T3_MCP_BEARER_ENV];
   delete environment[T3_PI_MCP_EXTENSION_PATH_ENV];
+  delete environment[T3_PI_BOT_INSTRUCTIONS_B64_ENV];
 
   return {
     args,
@@ -313,6 +316,13 @@ export function buildPiRpcLaunch(input: {
         ? {
             [T3_PI_RUNTIME_MODE_ENV]:
               input.runtimeMode === "auto" ? "approval-required" : input.runtimeMode,
+          }
+        : {}),
+      ...(hasT3Extension && input.botInstructions !== undefined
+        ? {
+            [T3_PI_BOT_INSTRUCTIONS_B64_ENV]: Buffer.from(input.botInstructions, "utf8").toString(
+              "base64",
+            ),
           }
         : {}),
       ...(hasT3Mcp && input.mcpSession !== undefined

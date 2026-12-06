@@ -19,6 +19,7 @@ import {
 } from "./threadDetailsCardLayout";
 import { observeResize } from "../../lib/observeResize";
 import { requestWorkspaceFocus } from "../../lib/workspaceFocus";
+import { usePluginLayoutStore } from "../plugins/pluginLayoutStore";
 
 export function ThreadDetailsCard({
   threadRef,
@@ -70,7 +71,79 @@ export function ThreadDetailsCard({
       useRightPanelStore.getState().setThreadPanelOpen(threadRef, "popover", false);
   }, [mode, popoverOpen, threadRef]);
   const [contentElement, setContentElement] = useState<HTMLDivElement | null>(null);
+  const [rightColumnElement, setRightColumnElement] = useState<HTMLElement | null>(null);
   const { environmentId, threadId } = threadRef;
+
+  const placementX = placement?.x ?? null;
+  const placementRight = placement?.right ?? null;
+  const placementTop = placement?.y ?? null;
+  const placementWidth = placement?.width ?? null;
+  const placementHeight = placement?.height ?? null;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- reports the inline right column geometry via ResizeObserver so floating plugin widgets can snap beneath the details card
+  useLayoutEffect(() => {
+    if (
+      placementX === null ||
+      placementRight === null ||
+      placementTop === null ||
+      placementWidth === null ||
+      placementHeight === null ||
+      rightColumnElement === null
+    ) {
+      usePluginLayoutStore.getState().setRightColumnAnchor(null);
+      return;
+    }
+    const syncAnchor = () => {
+      const rect = rightColumnElement.getBoundingClientRect();
+      if (rect.width <= 0) return;
+      const parentEl =
+        rightColumnElement.offsetParent instanceof HTMLElement
+          ? rightColumnElement.offsetParent
+          : null;
+      const parentRect = parentEl?.getBoundingClientRect();
+      const left = Math.round(rect.left);
+      const width = Math.max(220, Math.round(rect.right) - left);
+      const columnTop =
+        parentEl && parentRect
+          ? Math.round(parentRect.top + parentEl.clientTop + placementTop)
+          : Math.round(rect.top);
+      const startY = Math.round(columnTop + rect.height + THREAD_DETAILS_CARD_GAP);
+      const columnBottom = Math.round(
+        (parentRect ? parentRect.bottom : window.innerHeight) - THREAD_DETAILS_CARD_GAP,
+      );
+      usePluginLayoutStore.getState().setRightColumnAnchor({
+        left,
+        width,
+        columnTop,
+        startY,
+        columnBottom,
+      });
+    };
+    syncAnchor();
+    const stopCard = observeResize(rightColumnElement, syncAnchor);
+    const parentEl =
+      rightColumnElement.offsetParent instanceof HTMLElement
+        ? rightColumnElement.offsetParent
+        : null;
+    const stopParent = parentEl ? observeResize(parentEl, syncAnchor) : undefined;
+    rightColumnElement.addEventListener("transitionend", syncAnchor);
+    parentEl?.addEventListener("transitionend", syncAnchor);
+    window.addEventListener("resize", syncAnchor);
+    return () => {
+      stopCard();
+      stopParent?.();
+      rightColumnElement.removeEventListener("transitionend", syncAnchor);
+      parentEl?.removeEventListener("transitionend", syncAnchor);
+      window.removeEventListener("resize", syncAnchor);
+      usePluginLayoutStore.getState().setRightColumnAnchor(null);
+    };
+  }, [
+    placementHeight,
+    placementRight,
+    placementTop,
+    placementWidth,
+    placementX,
+    rightColumnElement,
+  ]);
   // Re-measures when the density or measurement key changes, so each density's
   // height is measured once it renders.
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- measures the card's DOM height via ResizeObserver and reports it to the canvas
@@ -161,6 +234,7 @@ export function ThreadDetailsCard({
     >
       {placement && inlineOpen ? (
         <aside
+          ref={setRightColumnElement}
           {...detailsArea}
           data-workspace-focus-key={`details:${threadRef.environmentId}:${threadRef.threadId}`}
           // Skip the return transition to avoid overlapping the rising preview.

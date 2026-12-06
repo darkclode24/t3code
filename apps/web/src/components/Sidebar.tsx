@@ -300,6 +300,8 @@ import {
   SidebarSectionHeader,
   SidebarSectionPlaceholder,
 } from "./sidebar/SidebarListMarkers";
+import { SidebarBotsSection } from "./bots/SidebarBotsSection";
+import { SidebarPluginsSection } from "./plugins/SidebarPluginsSection";
 
 declare module "@tanstack/react-router" {
   interface HistoryState {
@@ -3687,6 +3689,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                       "after:pointer-events-none after:absolute after:inset-x-0 after:-bottom-30 after:h-px after:content-['']",
                   )}
                 >
+                  <SidebarBotsSection />
+                  <SidebarPluginsSection />
                   {(() => {
                     const renderThreadRow = (
                       thread: EnvironmentThreadShell,

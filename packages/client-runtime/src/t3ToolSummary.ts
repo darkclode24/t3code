@@ -2600,6 +2600,75 @@ export function summarizeT3ToolCalls(
           );
       break;
     }
+    case "plugin-manage": {
+      const count = selected.length;
+      label = done
+        ? resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Updated plugins ${{ count }} time`,
+                other: part`Updated plugins ${{ count }} times`,
+              },
+            )}`,
+          )
+        : resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Tried to update plugins ${{ count }} time`,
+                other: part`Tried to update plugins ${{ count }} times`,
+              },
+            )}`,
+          );
+      break;
+    }
+    case "bot-manage": {
+      const count = selected.length;
+      label = done
+        ? resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Updated bots ${{ count }} time`,
+                other: part`Updated bots ${{ count }} times`,
+              },
+            )}`,
+          )
+        : resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Tried to update bots ${{ count }} time`,
+                other: part`Tried to update bots ${{ count }} times`,
+              },
+            )}`,
+          );
+      break;
+    }
+    case "bot-launch": {
+      const count = selected.length;
+      label = done
+        ? resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Launched ${{ count }} bot thread`,
+                other: part`Launched ${{ count }} bot threads`,
+              },
+            )}`,
+          )
+        : resolve(
+            msg`${plural(
+              { count },
+              {
+                one: part`Tried to launch ${{ count }} bot thread`,
+                other: part`Tried to launch ${{ count }} bot threads`,
+              },
+            )}`,
+          );
+      break;
+    }
   }
   return { label, failedCount };
 }

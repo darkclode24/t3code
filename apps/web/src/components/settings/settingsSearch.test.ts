@@ -100,6 +100,37 @@ describe("searchSettings", () => {
     }
   });
 
+  it("shows the Plugins page in nav and search only when an environment supports live plugins", () => {
+    for (const secretProviders of [false, true]) {
+      for (const mcpGateway of [false, true]) {
+        for (const livePlugins of [false, true]) {
+          const navPaths = settingsNavGroups(secretProviders, mcpGateway, livePlugins).flatMap(
+            (group) => group.paths,
+          );
+          expect(navPaths.includes("/settings/secrets")).toBe(secretProviders);
+          expect(navPaths.includes("/settings/tools")).toBe(mcpGateway);
+          expect(navPaths.includes("/settings/plugins")).toBe(livePlugins);
+        }
+      }
+    }
+
+    for (const enabled of [false, true]) {
+      const searchPaths = searchSettings(
+        "plugins",
+        filterAvailableSettingsSearchItems({
+          hasCloudPublicConfig: false,
+          hasEnvironment: true,
+          hasProviderSettingsEnvironment: true,
+          canManageLocalBackend: false,
+          isWslSettingsRowVisible: false,
+          hasThreadAutoSettlement: false,
+          hasLivePluginsEnvironment: enabled,
+        }),
+      ).map((item) => item.to);
+      expect(searchPaths.includes("/settings/plugins")).toBe(enabled);
+    }
+  });
+
   it("matches query words across fields and ranks the strongest result first", () => {
     expect(searchSettings("pairing remote", ITEMS).map((item) => item.id)).toEqual([
       "network-access",
