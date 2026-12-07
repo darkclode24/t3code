@@ -566,8 +566,15 @@ export const AntigravityDriver: ProviderDriver<
         managedRuntimeState,
         installation.latestVersion,
         updateChecksEnabled,
+        enabled
+          ? discoverAntigravitySkills({ userHome, profileDirectory }).pipe(
+              Effect.provideService(FileSystem.FileSystem, fileSystem),
+              Effect.provideService(Path.Path, path),
+              Effect.orElseSucceed(() => [] as ReadonlyArray<ServerProvider["skills"][number]>),
+            )
+          : Effect.succeed([] as ReadonlyArray<ServerProvider["skills"][number]>),
       ]).pipe(
-        Effect.map(([catalog, state, manifestLatestVersion, checksEnabled]) => {
+        Effect.map(([catalog, state, manifestLatestVersion, checksEnabled, userSkills]) => {
           const listed = draft.models.map((model) => model.slug);
           const snapshot = stampIdentity(
             // The manifest default can be a runtime 1.3 ID; it marks the listed model it belongs to.
@@ -586,6 +593,7 @@ export const AntigravityDriver: ProviderDriver<
           return withVersionAdvisory({
             snapshot: {
               ...snapshot,
+              skills: snapshot.skills.length > 0 ? snapshot.skills : userSkills,
               setup: {
                 ...snapshot.setup,
                 canAuthenticate: snapshot.setup?.canAuthenticate ?? true,

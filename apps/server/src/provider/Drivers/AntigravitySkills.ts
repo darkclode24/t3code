@@ -254,7 +254,7 @@ function resolveSkillsConfigPath(path: Path.Path, rawPath: string, baseDir: stri
 
 /** Keep read errors typed so workspace snapshots cannot cache partial results. */
 export const discoverAntigravitySkills = Effect.fn("discoverAntigravitySkills")(function* (input: {
-  readonly cwd: string;
+  readonly cwd?: string | undefined;
   readonly userHome: string;
   /** The instance's GEMINI_HOME, where agy loads plugins from. */
   readonly profileDirectory: string;
@@ -269,13 +269,33 @@ export const discoverAntigravitySkills = Effect.fn("discoverAntigravitySkills")(
     path,
     path.join(input.userHome, ".gemini"),
   );
-  const roots = [
+  const roots: Array<{
+    readonly directory: string;
+    readonly scope: string;
+    readonly agentRoot?: boolean;
+  }> = [
     { directory: configSkills, scope: "user" },
-    { directory: path.resolve(input.cwd, ".gemini", "skills"), scope: "project" },
+    { directory: path.join(input.userHome, ".gemini", "antigravity", "skills"), scope: "user" },
+    ...(input.cwd !== undefined
+      ? [{ directory: path.resolve(input.cwd, ".gemini", "skills"), scope: "project" }]
+      : []),
     { directory: cliSkills, scope: "user" },
-    { directory: path.resolve(input.cwd, ".agents", "skills"), scope: "project", agentRoot: true },
-    { directory: path.resolve(input.cwd, ".agent", "skills"), scope: "project", agentRoot: true },
+    ...(input.cwd !== undefined
+      ? [
+          {
+            directory: path.resolve(input.cwd, ".agents", "skills"),
+            scope: "project",
+            agentRoot: true,
+          },
+          {
+            directory: path.resolve(input.cwd, ".agent", "skills"),
+            scope: "project",
+            agentRoot: true,
+          },
+        ]
+      : []),
   ];
+  const configuredEntryDirectories = new Set<string>();
   const budget: ScanBudget = {
     remainingBytes: MAX_SCAN_BYTES,
     remainingEntries: MAX_SCAN_ENTRIES,
@@ -409,6 +429,7 @@ export const discoverAntigravitySkills = Effect.fn("discoverAntigravitySkills")(
     }
     for (const entry of parsed.value.entries ?? []) {
       const entryDirectory = resolveSkillsConfigPath(path, entry.path, baseDir);
+      configuredEntryDirectories.add(path.resolve(entryDirectory));
       yield* scanDirectory(entryDirectory, scope, "manifest", narrowSkillFilter(filter, entry));
     }
   });
@@ -418,16 +439,20 @@ export const discoverAntigravitySkills = Effect.fn("discoverAntigravitySkills")(
   }
 
   for (const config of [
-    {
-      configPath: path.resolve(input.cwd, ".agents", "skills.json"),
-      baseDir: input.cwd,
-      scope: "project",
-    },
-    {
-      configPath: path.resolve(input.cwd, ".agent", "skills.json"),
-      baseDir: input.cwd,
-      scope: "project",
-    },
+    ...(input.cwd !== undefined
+      ? [
+          {
+            configPath: path.resolve(input.cwd, ".agents", "skills.json"),
+            baseDir: input.cwd,
+            scope: "project",
+          },
+          {
+            configPath: path.resolve(input.cwd, ".agent", "skills.json"),
+            baseDir: input.cwd,
+            scope: "project",
+          },
+        ]
+      : []),
     // agy loads this one (GEMINI_HOME); ~/.gemini's is linked or copied in only at launch.
     {
       configPath: path.join(input.profileDirectory, "config", "skills.json"),
@@ -448,6 +473,11 @@ export const discoverAntigravitySkills = Effect.fn("discoverAntigravitySkills")(
       new Set(),
       0,
     );
+  }
+
+  const userAgentsSkillsDirectory = path.resolve(input.userHome, ".agents", "skills");
+  if (!configuredEntryDirectories.has(userAgentsSkillsDirectory)) {
+    yield* scanDirectory(userAgentsSkillsDirectory, "user", "agent-root");
   }
 
   /** The skill paths a plugin's manifest adds to its skills/ folder, or undefined when agy skips the plugin. */

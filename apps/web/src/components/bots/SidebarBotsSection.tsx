@@ -1,9 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
-import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import { EnvironmentId, type BotSummary, type EnvironmentMachineKind } from "@t3tools/contracts";
-import { useNavigate } from "@tanstack/react-router";
 import { AsyncResult, Atom } from "effect/reactivity";
 import * as Schema from "effect/Schema";
 import { msg, T, useGT, Var } from "gt-react";
@@ -16,20 +14,19 @@ import {
   RotateCcwIcon,
   Trash2Icon,
 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 
+import { openCommandPalette } from "~/commandPaletteBus";
 import { requestConfirmDialog } from "~/confirmDialog";
 import { useLocalStorage } from "~/hooks/useLocalStorage";
 import { useShownThreadRouteTarget } from "~/hooks/useShownThreadRouteTarget";
 import { useStableCallback } from "~/hooks/useStableCallback";
 import { m } from "~/i18n/messages";
-import { cn, randomUUID } from "~/lib/utils";
+import { cn } from "~/lib/utils";
 import { botEnvironment, botsEnvironmentIdsAtom } from "~/state/bots";
-import { readProjects, readThreadShells, useQuietThreadShell } from "~/state/entities";
 import { usePrimaryEnvironmentId } from "~/state/environments";
 import { environmentSummaries } from "~/state/presentation";
 import { useAtomCommand } from "~/state/use-atom-command";
-import { buildThreadRouteParams } from "~/threadRoutes";
 import { EnvironmentMachineIcon } from "../EnvironmentMachineIcon";
 import { Button } from "../ui/button";
 import { CollapsibleSectionHeader } from "../ui/collapsible-section-header";
@@ -38,11 +35,7 @@ import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { useSidebarMobile } from "../ui/sidebar";
 import { toastManager } from "../ui/toast";
 import { BotEditorDialog, type BotEditorMode } from "./BotEditorDialog";
-import {
-  findReusableEmptyBotThread,
-  getBotColorStyle,
-  resolveBotLaunchProjectId,
-} from "./botPresentation";
+import { getBotColorStyle } from "./botPresentation";
 import { BotIconGlyph } from "./BotThreadBadge";
 
 const SIDEBAR_BOTS_EXPANDED_STORAGE_KEY = "t3code:sidebar-bots-expanded:v1";
@@ -124,82 +117,30 @@ function SidebarBotRow(props: {
   readonly onDuplicate: (environmentId: EnvironmentId, bot: BotSummary) => void;
 }) {
   const gt = useGT();
-  const navigate = useNavigate();
   const { isMobile, setOpenMobile } = useSidebarMobile();
-  const { shownTarget } = useShownThreadRouteTarget();
-  const activeThreadRef = shownTarget?.kind === "server" ? shownTarget.threadRef : null;
-  const activeThreadShell = useQuietThreadShell(activeThreadRef);
 
   const canLaunch = useAtomValue(botEnvironment.launch.permissionAtom(props.environmentId));
   const canUpsert = useAtomValue(botEnvironment.upsert.permissionAtom(props.environmentId));
   const canDelete = useAtomValue(botEnvironment.delete.permissionAtom(props.environmentId));
 
-  const launchBot = useAtomCommand(botEnvironment.launch, { reportFailure: false });
   const deleteBot = useAtomCommand(botEnvironment.delete, { reportFailure: false });
 
-  const launchingRef = useRef(false);
-  const [launching, setLaunching] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
 
   const rowId = `bot:${props.environmentId}:${props.bot.id}`;
   const colorStyle = getBotColorStyle(props.bot.color);
 
-  const handleLaunch = async (forceNew = false) => {
-    if (launchingRef.current) return;
-    if (!forceNew) {
-      const existing = findReusableEmptyBotThread(
-        readThreadShells(),
-        props.environmentId,
-        props.bot.id,
-      );
-      if (existing !== undefined) {
-        if (isMobile) setOpenMobile(false);
-        void navigate({
-          to: "/$environmentId/$threadId",
-          params: buildThreadRouteParams(scopeThreadRef(existing.environmentId, existing.id)),
-        });
-        return;
-      }
-    }
+  const handleOpenProjectPicker = () => {
     if (!canLaunch) return;
-    launchingRef.current = true;
-    setLaunching(true);
-
-    const projectId = resolveBotLaunchProjectId({
-      environmentId: props.environmentId,
-      defaultProjectId: props.bot.defaultProjectId,
-      activeThreadEnvironmentId: activeThreadShell?.environmentId,
-      activeThreadProjectId: activeThreadShell?.projectId,
-      projects: readProjects(),
-    });
-
-    const result = await launchBot({
-      environmentId: props.environmentId,
-      input: {
-        botId: props.bot.id,
-        launchRequestId: randomUUID(),
-        ...(projectId !== undefined ? { projectId } : {}),
-      },
-    });
-
-    launchingRef.current = false;
-    setLaunching(false);
-
-    if (result._tag === "Failure") {
-      const err = squashAtomCommandFailure(result);
-      toastManager.add({
-        type: "error",
-        title: gt`Failed to launch bot`,
-        description: thrownErrorMessage(err, m) ?? undefined,
-      });
-      return;
-    }
-
     if (isMobile) setOpenMobile(false);
-    void navigate({
-      to: "/$environmentId/$threadId",
-      params: buildThreadRouteParams(scopeThreadRef(props.environmentId, result.value.threadId)),
+    openCommandPalette({
+      open: "new-thread-in",
+      bot: {
+        environmentId: props.environmentId,
+        botId: props.bot.id,
+        botName: props.bot.name,
+      },
     });
   };
 
@@ -232,9 +173,8 @@ function SidebarBotRow(props: {
       type="button"
       data-sidebar-row={rowId}
       data-sidebar-parent="section:bots"
-      disabled={!canLaunch || launching}
-      aria-busy={launching || undefined}
-      onClick={() => void handleLaunch()}
+      disabled={!canLaunch}
+      onClick={handleOpenProjectPicker}
       className={cn(
         "flex h-8 w-full cursor-pointer items-center gap-2 rounded-(--control-radius) px-(--sidebar-row-content-inset) pr-8 text-left text-sm text-sidebar-foreground/90 outline-none hover:bg-sidebar-row-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-60",
       )}
@@ -298,7 +238,7 @@ function SidebarBotRow(props: {
             <MoreHorizontalIcon aria-hidden />
           </MenuTrigger>
           <MenuPopup align="end" sideOffset={4} className="min-w-44">
-            <MenuItem disabled={!canLaunch || launching} onClick={() => void handleLaunch(true)}>
+            <MenuItem disabled={!canLaunch} onClick={handleOpenProjectPicker}>
               <PlayIcon className="size-3.5" />
               <T>Launch new thread</T>
             </MenuItem>

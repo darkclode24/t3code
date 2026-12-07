@@ -312,7 +312,6 @@ import { IssueGlyph } from "~/components/issue/issuePresentation";
 import { useThreadRouteTarget } from "../hooks/useThreadRouteTarget";
 import { threadRecentUse } from "@t3tools/shared/paletteSearch";
 import { SharedTooltipTrigger } from "./ui/shared-tooltip";
-import { findReusableEmptyBotThread, resolveBotLaunchProjectId } from "./bots/botPresentation";
 import { BotIconGlyph } from "./bots/BotThreadBadge";
 import { PluginIconGlyph } from "./plugins/pluginIcons";
 import {
@@ -525,6 +524,9 @@ function OpenCommandPaletteDialog(props: {
   const setEnvironmentPinned = useSetEnvironmentPinned();
   const [workspaceFolder] = useState(() =>
     props.openIntent?.kind === "change-workspace-folder" ? props.openIntent.target : null,
+  );
+  const [botLaunchTarget] = useState(() =>
+    props.openIntent?.kind === "new-thread-in" ? (props.openIntent.bot ?? null) : null,
   );
   // Keyed by palette session: the intent and restored search only seed this
   // mount, and closing must not change what the closing palette shows.
@@ -1113,8 +1115,43 @@ function OpenCommandPaletteDialog(props: {
         currentProjectId === null
           ? undefined
           : projectPickerEntries.find((entry) => entry.isPreferred);
+      const launchPickedBot = async (
+        target: NonNullable<typeof botLaunchTarget>,
+        projectId?: CommandPaletteProject["id"],
+      ) => {
+        const result = await launchBot({
+          environmentId: target.environmentId,
+          input: {
+            botId: target.botId,
+            launchRequestId: randomUUID(),
+            ...(projectId !== undefined ? { projectId } : {}),
+          },
+        });
+        if (result._tag === "Failure") {
+          const error = squashAtomCommandFailure(result);
+          toastManager.add(
+            stackedThreadToast({
+              type: "error",
+              title: gt`Failed to launch bot`,
+              description: thrownErrorMessage(error, m) ?? gt`An error occurred.`,
+            }),
+          );
+          return;
+        }
+        await navigate({
+          to: "/$environmentId/$threadId",
+          params: buildThreadRouteParams(
+            scopeThreadRef(target.environmentId, result.value.threadId),
+          ),
+        });
+      };
+      const eligibleProjects = pickerProjects.filter(
+        (project) =>
+          !isScratch(project) &&
+          (botLaunchTarget === null || project.environmentId === botLaunchTarget.environmentId),
+      );
       const projectItems = buildNewThreadInProjectItems({
-        projects: pickerProjects.filter((project) => !isScratch(project)),
+        projects: eligibleProjects,
         currentProjectKey: currentEntry
           ? `${currentEntry.targetProject.environmentId}:${currentEntry.targetProject.id}`
           : null,
@@ -1122,6 +1159,10 @@ function OpenCommandPaletteDialog(props: {
         locationByEnvironmentId: projectEnvironmentLocationById,
         pin: projectPin,
         runProject: async (project) => {
+          if (botLaunchTarget !== null) {
+            await launchPickedBot(botLaunchTarget, project.id);
+            return;
+          }
           const group = projectGroupByTargetKey.get(`${project.environmentId}:${project.id}`);
           const contextualProjectIsEligible =
             contextualProjectRef !== null &&
@@ -1138,7 +1179,7 @@ function OpenCommandPaletteDialog(props: {
           );
         },
       });
-      if (scratchTargetEnvironmentId === null) return projectItems;
+      if (botLaunchTarget === null && scratchTargetEnvironmentId === null) return projectItems;
 
       const noProjectIndex = newThreadNoProjectIndex(
         projectPickerEntries.map(({ group, targetProject, isPreferred }) => ({
@@ -1158,8 +1199,19 @@ function OpenCommandPaletteDialog(props: {
           searchTerms: ["no project", "without project", "none"],
           title: gt`No project`,
           icon: <MessageSquareDashedIcon className={ITEM_ICON_CLASS} />,
-          shortcutCommand: "chat.newWithoutProject" as const,
-          run: () => startScratchThread(scratchTargetEnvironmentId),
+          ...(botLaunchTarget === null
+            ? { shortcutCommand: "chat.newWithoutProject" as const }
+            : {}),
+          run: () => {
+            if (botLaunchTarget !== null) {
+              const scratchProject = pickerProjects.find(
+                (project) =>
+                  project.environmentId === botLaunchTarget.environmentId && isScratch(project),
+              );
+              return launchPickedBot(botLaunchTarget, scratchProject?.id);
+            }
+            return startScratchThread(scratchTargetEnvironmentId!);
+          },
         },
         ...projectItems.slice(noProjectIndex),
       ];
@@ -2036,43 +2088,13 @@ function OpenCommandPaletteDialog(props: {
       icon: renderBotIcon(bot.icon),
       disabled: !canLaunchBot,
       run: async () => {
-        const existing = findReusableEmptyBotThread(threads, environmentId, bot.id);
-        if (existing !== undefined) {
-          await navigate({
-            to: "/$environmentId/$threadId",
-            params: buildThreadRouteParams(scopeThreadRef(existing.environmentId, existing.id)),
-          });
-          return;
-        }
-        const projectId = resolveBotLaunchProjectId({
-          environmentId,
-          defaultProjectId: bot.defaultProjectId,
-          activeThreadEnvironmentId: activeThread?.environmentId,
-          activeThreadProjectId: activeThread?.projectId,
-          projects,
-        });
-        const result = await launchBot({
-          environmentId,
-          input: {
+        dispatchCommandPalette({
+          _tag: "OpenNewThreadIn",
+          bot: {
+            environmentId,
             botId: bot.id,
-            launchRequestId: randomUUID(),
-            ...(projectId !== undefined ? { projectId } : {}),
+            botName: bot.name,
           },
-        });
-        if (result._tag === "Failure") {
-          const error = squashAtomCommandFailure(result);
-          toastManager.add(
-            stackedThreadToast({
-              type: "error",
-              title: gt`Failed to launch bot`,
-              description: thrownErrorMessage(error, m) ?? gt`An error occurred.`,
-            }),
-          );
-          return;
-        }
-        await navigate({
-          to: "/$environmentId/$threadId",
-          params: buildThreadRouteParams(scopeThreadRef(environmentId, result.value.threadId)),
         });
       },
     });

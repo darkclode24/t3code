@@ -309,7 +309,7 @@ describe("PluginFloatingWidgets & PluginStatusPills", () => {
     usePluginLayoutStore.getState().setRightColumnAnchor(null);
   });
 
-  it("docks widgets on the left column when the sidebar is hidden, falls back when reopened, shifts lower cards live on vertical resize, and preserves iframe mounts", async () => {
+  it("locks widgets to their chosen column on sidebar toggle, clamps vertical resize to keep lower cards on screen, and preserves iframe mounts", async () => {
     const w1 = makePlugin("side-1", "Side One", "floating", { width: 280, height: 200 });
     const w2 = makePlugin("side-2", "Side Two", "floating", { width: 280, height: 200 });
 
@@ -351,10 +351,9 @@ describe("PluginFloatingWidgets & PluginStatusPills", () => {
     expect(card1.style.top).toBe("160px");
     // card1 outer height = 200 + 32 = 232, gap = 12 => card2 top = 404.
     expect(card2.style.top).toBe("404px");
-    expect(document.querySelector("[data-plugin-dock-scrollbar]")).toBeNull();
-    expect(document.querySelector("[data-plugin-dock-scroll-area]")).toBeNull();
 
-    // Vertical resize of card1 shifts card2 live on pointermove before pointerup.
+    // Vertical resize of card1 shifts card2 live, and clamps before pushing card2 past columnBottom (760).
+    // Available space = 760 - 160 = 600; card2 reserves 232 + 12 = 244 => card1 max body height = 324 (outer 356, card2 top 528, card2 bottom 760).
     const resizeHandle1 = card1.querySelector<HTMLElement>('[role="presentation"]')!;
     resizeHandle1.dispatchEvent(
       new PointerEvent("pointerdown", {
@@ -371,17 +370,17 @@ describe("PluginFloatingWidgets & PluginStatusPills", () => {
         button: 0,
         pointerId: 11,
         clientX: rightAnchorLeft + 100,
-        clientY: 450,
+        clientY: 890,
       }),
     );
-    await expect.poll(() => card2.style.top).toBe("464px");
+    await expect.poll(() => card2.style.top).toBe("528px");
     resizeHandle1.dispatchEvent(
       new PointerEvent("pointerup", {
         bubbles: true,
         button: 0,
         pointerId: 11,
         clientX: rightAnchorLeft + 100,
-        clientY: 450,
+        clientY: 890,
       }),
     );
     expect(overlayHarness.iframeMountCount).toBe(2);
@@ -426,19 +425,28 @@ describe("PluginFloatingWidgets & PluginStatusPills", () => {
     await expect.poll(() => card2.style.top).toBe("160px");
     expect(overlayHarness.iframeMountCount).toBe(2);
 
-    // Toggling the main sidebar back on clears leftColumnAnchor; card1 falls back to right column without losing dockSide="left".
+    // Toggling the main sidebar back on clears leftColumnAnchor: card1 stays locked to the left and hides itself (does NOT move to the right column).
     usePluginLayoutStore.getState().setLeftColumnAnchor(null);
-    await expect.poll(() => card1.dataset.pluginDockSide).toBe("right");
-    await expect.poll(() => card1.style.left).toBe(`${rightAnchorLeft}px`);
+    await expect.poll(() => card1.dataset.pluginHidden).toBe("true");
+    await expect.poll(() => card1.dataset.pluginDockSide).toBe("left");
+    expect(card1.hasAttribute("inert")).toBe(true);
+    expect(card2.dataset.pluginHidden).toBe("false");
     expect(overlayHarness.iframeMountCount).toBe(2);
 
-    // Hiding the main sidebar again returns card1 to the left column without remounting iframes.
+    // Hiding the main sidebar again restores card1 on the left column without remounting iframes.
     usePluginLayoutStore.getState().setLeftColumnAnchor(leftAnchor);
+    await expect.poll(() => card1.dataset.pluginHidden).toBe("false");
     await expect.poll(() => card1.dataset.pluginDockSide).toBe("left");
     await expect.poll(() => card1.style.left).toBe("12px");
     expect(overlayHarness.iframeMountCount).toBe(2);
 
-    usePluginLayoutStore.getState().setLeftColumnAnchor(null);
+    // Vice-versa: clearing rightColumnAnchor hides card2 on the right without moving it to the left column.
     usePluginLayoutStore.getState().setRightColumnAnchor(null);
+    await expect.poll(() => card2.dataset.pluginHidden).toBe("true");
+    await expect.poll(() => card2.dataset.pluginDockSide).toBe("right");
+    expect(card1.dataset.pluginHidden).toBe("false");
+    expect(overlayHarness.iframeMountCount).toBe(2);
+
+    usePluginLayoutStore.getState().setLeftColumnAnchor(null);
   });
 });

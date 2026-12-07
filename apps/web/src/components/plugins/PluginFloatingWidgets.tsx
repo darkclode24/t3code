@@ -60,6 +60,7 @@ interface DockedWidgetSlot {
   readonly y: number;
   readonly width: number;
   readonly height: number;
+  readonly maxBodyHeight: number;
   readonly outerHeight: number;
 }
 
@@ -123,21 +124,22 @@ function prefersDockedLayout(saved: FloatingPluginLayout | undefined): boolean {
   return saved?.x === undefined && saved?.y === undefined;
 }
 
+function resolveLockedDockSide(saved: FloatingPluginLayout | undefined): DockSide | null {
+  if (!prefersDockedLayout(saved)) return null;
+  return saved?.dockSide ?? "right";
+}
+
 function resolveEffectiveDockSide(
   saved: FloatingPluginLayout | undefined,
   leftColumnAnchor: FloatingColumnAnchor | null,
   rightColumnAnchor: FloatingColumnAnchor | null,
 ): DockSide | null {
-  if (!prefersDockedLayout(saved)) return null;
-  const preferred: DockSide = saved?.dockSide ?? "right";
-  if (preferred === "left") {
-    if (leftColumnAnchor !== null) return "left";
-    if (rightColumnAnchor !== null) return "right";
-    return null;
+  const lockedSide = resolveLockedDockSide(saved);
+  if (lockedSide === null) return null;
+  if (lockedSide === "left") {
+    return leftColumnAnchor !== null ? "left" : null;
   }
-  if (rightColumnAnchor !== null) return "right";
-  if (leftColumnAnchor !== null) return "left";
-  return null;
+  return rightColumnAnchor !== null ? "right" : null;
 }
 
 function resolveDefaultLayout(
@@ -261,18 +263,36 @@ function buildDockedSlotsForColumn(options: {
 }): Array<DockedWidgetSlot> {
   if (options.anchor === null) return [];
   const slots: Array<DockedWidgetSlot> = [];
-  let cursorY = options.anchor.startY;
-  for (const entry of options.entries) {
+  const desiredOuterHeights = options.entries.map((entry) => {
     const saved = options.floatingByKey[entry.key];
+    const collapsed = saved?.collapsed ?? false;
+    if (collapsed) return WIDGET_HEADER_HEIGHT;
+    const desiredBody = clampDockedBodyHeight(
+      saved?.height ?? entry.plugin.manifest.defaultSize?.height ?? 220,
+    );
+    return desiredBody + WIDGET_HEADER_HEIGHT;
+  });
+
+  let cursorY = options.anchor.startY;
+  for (let i = 0; i < options.entries.length; i += 1) {
+    const entry = options.entries[i]!;
+    const saved = options.floatingByKey[entry.key];
+    const collapsed = saved?.collapsed ?? false;
+
+    let belowReservedHeight = 0;
+    for (let j = i + 1; j < options.entries.length; j += 1) {
+      belowReservedHeight += desiredOuterHeights[j]! + DOCK_GAP_PX;
+    }
+
+    const availableForBody =
+      options.anchor.columnBottom - cursorY - WIDGET_HEADER_HEIGHT - belowReservedHeight;
+    const maxBodyHeight = clampDockedBodyHeight(Math.max(MIN_DOCKED_BODY_HEIGHT, availableForBody));
+
     const rawHeight =
       options.activeResize?.key === entry.key
         ? options.activeResize.height
         : (saved?.height ?? entry.plugin.manifest.defaultSize?.height ?? 220);
-    const remainingHeight = options.anchor.columnBottom - cursorY - WIDGET_HEADER_HEIGHT;
-    const boundedHeight =
-      remainingHeight > 0 ? Math.min(rawHeight, remainingHeight) : MIN_DOCKED_BODY_HEIGHT;
-    const bodyHeight = clampDockedBodyHeight(boundedHeight);
-    const collapsed = saved?.collapsed ?? false;
+    const bodyHeight = Math.min(maxBodyHeight, clampDockedBodyHeight(rawHeight));
     const outerHeight = collapsed ? WIDGET_HEADER_HEIGHT : bodyHeight + WIDGET_HEADER_HEIGHT;
     slots.push({
       key: entry.key,
@@ -281,6 +301,7 @@ function buildDockedSlotsForColumn(options: {
       y: cursorY,
       width: options.anchor.width,
       height: bodyHeight,
+      maxBodyHeight,
       outerHeight,
     });
     cursorY += outerHeight + DOCK_GAP_PX;
@@ -319,8 +340,8 @@ function FloatingWidgetCard(props: {
   const upsertPlugin = useAtomCommand(pluginEnvironment.upsert, { reportFailure: false });
 
   const hasAnyColumnAnchor = props.rightColumnAnchor !== null || props.leftColumnAnchor !== null;
-  const wantsDocked = prefersDockedLayout(savedLayout);
-  const autoHiddenByDetailsCard = wantsDocked && !hasAnyColumnAnchor;
+  const lockedDockSide = resolveLockedDockSide(savedLayout);
+  const autoHiddenByDetailsCard = lockedDockSide !== null && props.dockedSlot === undefined;
 
   const resolved = resolveDefaultLayout(
     savedLayout,
@@ -449,7 +470,8 @@ function FloatingWidgetCard(props: {
     props.onResizePreviewChange(null);
     if (session === null) return;
     if (resolved.docked) {
-      const nextHeight = clampDockedBodyHeight(session.originHeight + dh);
+      const maxHeight = props.dockedSlot?.maxBodyHeight ?? MAX_DOCKED_BODY_HEIGHT;
+      const nextHeight = Math.min(maxHeight, clampDockedBodyHeight(session.originHeight + dh));
       setSize(key, session.originWidth, nextHeight, props.plugin.manifest.defaultSize);
       return;
     }
@@ -509,6 +531,15 @@ function FloatingWidgetCard(props: {
   };
 
   const isHiddenByDetailsCard = autoHiddenByDetailsCard;
+  const hiddenSlideClass =
+    lockedDockSide === "left"
+      ? "opacity-0 -translate-x-2 scale-[0.98]"
+      : "opacity-0 translate-x-2 scale-[0.98]";
+  const hiddenX =
+    lockedDockSide === "left"
+      ? 12
+      : Math.max(VIEWPORT_MARGIN, props.viewport.width - resolved.width - 12);
+  const hiddenY = Math.max(props.minY, lockedDockSide === "left" ? 60 : 160);
 
   return (
     <section
@@ -517,11 +548,11 @@ function FloatingWidgetCard(props: {
       inert={isHiddenByDetailsCard || undefined}
       data-plugin-floating-card={props.plugin.manifest.id}
       data-plugin-docked={resolved.docked ? "true" : "false"}
-      data-plugin-dock-side={resolved.docked ? resolved.dockSide : undefined}
+      data-plugin-dock-side={resolved.docked ? resolved.dockSide : (lockedDockSide ?? undefined)}
       data-plugin-hidden={isHiddenByDetailsCard ? "true" : "false"}
       style={
         isHiddenByDetailsCard
-          ? { left: 0, top: 0, width: 0, height: 0, zIndex: -1 }
+          ? { left: hiddenX, top: hiddenY, width: resolved.width, zIndex: -1 }
           : {
               left: activeRect.x,
               top: activeRect.y,
@@ -535,17 +566,16 @@ function FloatingWidgetCard(props: {
         }
       }}
       className={cn(
-        "fixed flex flex-col overflow-hidden",
-        isHiddenByDetailsCard ? "pointer-events-none invisible" : "pointer-events-auto",
-        !isHiddenByDetailsCard &&
-          (resolved.docked
-            ? "dropdown-glass isolate contain-paint rounded-2xl"
-            : "dropdown-glass isolate contain-paint rounded-xl shadow-lg"),
-        !isHiddenByDetailsCard &&
-          resolved.docked &&
-          !isInteracting &&
-          !props.suppressDockTransition &&
-          "transition-[top] duration-150 ease-out motion-reduce:transition-none",
+        "fixed flex flex-col overflow-hidden dropdown-glass isolate contain-paint",
+        resolved.docked || lockedDockSide !== null ? "rounded-2xl" : "rounded-xl shadow-lg",
+        isHiddenByDetailsCard
+          ? cn("pointer-events-none", hiddenSlideClass)
+          : "pointer-events-auto opacity-100 translate-x-0 scale-100",
+        !isInteracting && !props.suppressDockTransition
+          ? resolved.docked
+            ? "transition-[top,opacity,transform] duration-200 ease-out motion-reduce:transition-none"
+            : "transition-[opacity,transform] duration-200 ease-out motion-reduce:transition-none"
+          : "",
         !isHiddenByDetailsCard && isDragging && "opacity-90 shadow-2xl ring-1 ring-primary/40",
       )}
     >
@@ -714,9 +744,10 @@ function FloatingWidgetCard(props: {
               const dh = event.clientY - session.startClientY;
               setResizeDelta({ dw, dh });
               if (resolved.docked) {
+                const maxHeight = props.dockedSlot?.maxBodyHeight ?? MAX_DOCKED_BODY_HEIGHT;
                 props.onResizePreviewChange({
                   key,
-                  height: clampDockedBodyHeight(session.originHeight + dh),
+                  height: Math.min(maxHeight, clampDockedBodyHeight(session.originHeight + dh)),
                 });
               }
             }}
