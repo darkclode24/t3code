@@ -22,6 +22,7 @@ import {
   CommandId,
   MessageId,
   ORCHESTRATION_V2_WS_METHODS,
+  BotId,
   RunId,
   WS_METHODS,
   WsRpcGroup,
@@ -910,5 +911,88 @@ it.effect("requires provider management to send /logout through chat", () =>
       "kept-attachments-edit",
       "manager",
     ]);
+  }).pipe(Effect.scoped),
+);
+
+it.effect("enforces plugin and bot RPC scopes including bots.launch sign-out prompts", () =>
+  Effect.gen(function* () {
+    for (const method of [
+      WS_METHODS.pluginsSubscribe,
+      WS_METHODS.pluginsRead,
+      WS_METHODS.pluginsReadState,
+      WS_METHODS.pluginsGetAssetUrl,
+      WS_METHODS.botsSubscribe,
+      WS_METHODS.botsRead,
+      WS_METHODS.botsListSkills,
+    ]) {
+      expect(requiredScopeForRpcMethod(method)).toBe(AuthOrchestrationReadScope);
+    }
+    for (const method of [
+      WS_METHODS.pluginsUpsert,
+      WS_METHODS.pluginsDelete,
+      WS_METHODS.pluginsSetState,
+      WS_METHODS.pluginsCreateAssetUploadUrl,
+      WS_METHODS.pluginsDeleteAsset,
+      WS_METHODS.botsUpsert,
+      WS_METHODS.botsDelete,
+      WS_METHODS.botsRestoreStarter,
+    ]) {
+      expect(requiredScopeForRpcMethod(method)).toBe(AuthSettingsWriteScope);
+    }
+    expect(requiredScopeForRpcMethod(WS_METHODS.pluginsReportError)).toBe(
+      AuthOrchestrationOperateScope,
+    );
+    expect(requiredScopeForRpcMethod(WS_METHODS.botsLaunch)).toBe(AuthOrchestrationOperateScope);
+
+    const group = WsRpcGroup.omit(
+      ...[...WsRpcGroup.requests.keys()].filter(
+        (tag): tag is Exclude<keyof typeof RPC_REQUIRED_SCOPES, typeof WS_METHODS.botsLaunch> =>
+          tag !== WS_METHODS.botsLaunch,
+      ),
+    );
+    const launched: string[] = [];
+    const handler = group.toLayerHandler(WS_METHODS.botsLaunch, (input) =>
+      Effect.sync(() => {
+        launched.push(input.launchRequestId);
+        return {
+          threadId: ThreadId.make("thread-bot"),
+          projection: {} as never,
+          resumed: false,
+        };
+      }),
+    );
+
+    const operator = yield* RpcTest.makeClient(group).pipe(
+      Effect.provide(Layer.merge(handler, RpcAuthorization.layer([AuthOrchestrationOperateScope]))),
+    );
+    const baseInput = {
+      botId: BotId.make("plugin-creator"),
+      launchRequestId: "req-normal",
+      workspaceStrategy: { type: "root" as const },
+    };
+    // Avoid full projection schema encoding in this middleware unit test by catching response/encoding;
+    // the middleware rejection happens before the handler runs.
+    const signOutInput = {
+      ...baseInput,
+      launchRequestId: "req-logout",
+      initialMessage: { text: " /logout ", attachments: [] },
+    };
+    expect(yield* operator[WS_METHODS.botsLaunch](signOutInput).pipe(Effect.flip)).toMatchObject({
+      _tag: "EnvironmentAuthorizationError",
+      requiredPermission: AuthProvidersManageScope,
+    });
+    expect(launched).toEqual([]);
+
+    const manager = yield* RpcTest.makeClient(group).pipe(
+      Effect.provide(
+        Layer.merge(
+          handler,
+          RpcAuthorization.layer([AuthOrchestrationOperateScope, AuthProvidersManageScope]),
+        ),
+      ),
+    );
+    // Handler runs when providers:manage is present; we just assert handler ran before response encoding.
+    yield* manager[WS_METHODS.botsLaunch](signOutInput).pipe(Effect.ignore);
+    expect(launched).toEqual(["req-logout"]);
   }).pipe(Effect.scoped),
 );

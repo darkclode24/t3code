@@ -13450,5 +13450,68 @@
   "3f48a92617b7e6ce": "Fästa",
   "f505b62311ba6476": "Andra miljöer",
   "3b4b7b3a42fdd919": ["Lossa ", ["title"]],
-  "d026e4c5624bd14c": ["Fäst ", ["title"]]
+  "d026e4c5624bd14c": ["Fäst ", ["title"]],
+  "2ccfabfd4684b71f": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Uppdaterade insticksprogram ", ["count"], " gång"],
+        "other": ["Uppdaterade insticksprogram ", ["count"], " gånger"]
+      }
+    ]
+  ],
+  "0ed7445f354a5b52": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Försökte uppdatera insticksprogram ", ["count"], " gång"],
+        "other": ["Försökte uppdatera insticksprogram ", ["count"], " gånger"]
+      }
+    ]
+  ],
+  "eae3a3b25c324f87": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Uppdaterade botar ", ["count"], " gång"],
+        "other": ["Uppdaterade botar ", ["count"], " gånger"]
+      }
+    ]
+  ],
+  "07a571e19438dad5": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Försökte uppdatera botar ", ["count"], " gång"],
+        "other": ["Försökte uppdatera botar ", ["count"], " gånger"]
+      }
+    ]
+  ],
+  "458ee289eb1d062d": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Startade ", ["count"], " bot-tråd"],
+        "other": ["Startade ", ["count"], " bot-trådar"]
+      }
+    ]
+  ],
+  "097764506ded94ed": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Försökte starta ", ["count"], " bot-tråd"],
+        "other": ["Försökte starta ", ["count"], " bot-trådar"]
+      }
+    ]
+  ],
+  "350545d5318ec5f1": "Hantera ett fönsterinsticksprogram",
+  "35394f8425412f7b": "Hantera en bot",
+  "5057b94b22da85a3": "Starta en bot-tråd"
 }

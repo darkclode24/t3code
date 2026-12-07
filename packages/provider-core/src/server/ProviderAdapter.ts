@@ -566,11 +566,17 @@ export const ProviderAdapterV2Error = Schema.Union([
 ]);
 export type ProviderAdapterV2Error = typeof ProviderAdapterV2Error.Type;
 
+export interface ProviderAdapterV2BotInstructions {
+  readonly revisionId: string;
+  readonly text: string;
+}
+
 export interface ProviderAdapterV2OpenSessionInput {
   readonly threadId: ThreadId;
   readonly providerSessionId: ProviderSessionId;
   readonly modelSelection: ModelSelection;
   readonly runtimePolicy: ProviderAdapterV2RuntimePolicy;
+  readonly botInstructions?: ProviderAdapterV2BotInstructions;
   /** Labs flag, read live: emit `prompt_suggestion.updated` after completed turns, where the provider can. */
   readonly promptSuggestions?: Effect.Effect<boolean>;
   readonly resumeFromSession?: OrchestrationV2ProviderSession;
@@ -606,6 +612,7 @@ export interface ProviderAdapterV2TurnInput {
   readonly inlineContextLength?: number;
   readonly modelSelection: ModelSelection;
   readonly runtimePolicy: ProviderAdapterV2RuntimePolicy;
+  readonly botInstructions?: ProviderAdapterV2BotInstructions;
   readonly appContext?: ReadonlyArray<{
     readonly key: string;
     readonly text: string;

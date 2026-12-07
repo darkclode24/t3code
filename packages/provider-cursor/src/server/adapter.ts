@@ -3046,17 +3046,21 @@ export const makeCursorAdapterV2 = Effect.fn("makeCursorAdapterV2")(function* (
             model: turnInput.modelSelection.model,
             runtimePolicy: turnInput.runtimePolicy,
           });
+          const effectiveInstructions =
+            turnInput.botInstructions === undefined
+              ? runtimeInstructions
+              : `${runtimeInstructions}\n\n${turnInput.botInstructions.text}`;
           // Resend only on a new/compacted/rewound conversation or when the instructions change.
-          const sendRuntimeInstructions = delivered.runtime !== runtimeInstructions;
+          const sendRuntimeInstructions = delivered.runtime !== effectiveInstructions;
           const text = sendRuntimeInstructions
             ? userText.length === 0
-              ? runtimeInstructions
-              : `${userText}\n\n${runtimeInstructions}`
+              ? effectiveInstructions
+              : `${userText}\n\n${effectiveInstructions}`
             : userText;
           return {
             message: images.length === 0 ? text : ({ text, images } satisfies SDKUserMessage),
             prompt: userText,
-            runtimeInstructions: sendRuntimeInstructions ? runtimeInstructions : undefined,
+            runtimeInstructions: sendRuntimeInstructions ? effectiveInstructions : undefined,
           };
         });
 

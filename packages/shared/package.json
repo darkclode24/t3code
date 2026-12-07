@@ -742,6 +742,14 @@
     "./turnFoldReplies": {
       "types": "./src/turnFoldReplies.ts",
       "import": "./src/turnFoldReplies.ts"
+    },
+    "./pluginSandbox": {
+      "types": "./src/pluginSandbox.ts",
+      "import": "./src/pluginSandbox.ts"
+    },
+    "./pomodoroStarter": {
+      "types": "./src/pomodoroStarter.ts",
+      "import": "./src/pomodoroStarter.ts"
     }
   },
   "scripts": {

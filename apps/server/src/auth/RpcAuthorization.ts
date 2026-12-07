@@ -27,6 +27,7 @@ import {
   ORCHESTRATION_V2_WS_METHODS,
   type OrchestrationV2Command,
   type OrchestrationV2ThreadLaunchInput,
+  type BotsLaunchInput,
   AuthTerminalReadScope,
   type AuthEnvironmentScope,
   EnvironmentAuthorizationError,
@@ -265,6 +266,13 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.subscribeServerConfig]: AuthOrchestrationReadScope,
   [WS_METHODS.subscribeServerLifecycle]: AuthOrchestrationReadScope,
   [WS_METHODS.subscribeAuthAccess]: AuthAccessReadScope,
+  [WS_METHODS.pluginsSubscribe]: AuthOrchestrationReadScope,
+  [WS_METHODS.pluginsRead]: AuthOrchestrationReadScope,
+  [WS_METHODS.pluginsReadState]: AuthOrchestrationReadScope,
+  [WS_METHODS.pluginsGetAssetUrl]: AuthOrchestrationReadScope,
+  [WS_METHODS.botsSubscribe]: AuthOrchestrationReadScope,
+  [WS_METHODS.botsRead]: AuthOrchestrationReadScope,
+  [WS_METHODS.botsListSkills]: AuthOrchestrationReadScope,
 } as const satisfies Readonly<Record<WsRpcMethod, AuthEnvironmentScope>>;
 
 export function requiredScopeForRpcMethod(method: string): AuthEnvironmentScope {
@@ -312,6 +320,13 @@ const sendsProviderSignOutPrompt = (method: string, payload: unknown): boolean =
   if (method === ORCHESTRATION_V2_WS_METHODS.launchThread) {
     const message = (payload as OrchestrationV2ThreadLaunchInput).initialMessage;
     return message !== undefined && isProviderSignOutPrompt(message);
+  }
+  if (method === WS_METHODS.botsLaunch) {
+    const message = (payload as BotsLaunchInput).initialMessage;
+    return (
+      message !== undefined &&
+      isProviderSignOutPrompt({ text: message.text, attachments: message.attachments ?? [] })
+    );
   }
   if (method !== ORCHESTRATION_V2_WS_METHODS.dispatchCommand) return false;
   const command = payload as OrchestrationV2Command;

@@ -68,6 +68,7 @@ import * as RuntimePolicy from "../RuntimePolicy.ts";
 import * as WorkspaceFolders from "../../workspace/WorkspaceFolders.ts";
 import * as TaskFolderStore from "../../workspace/TaskFolderStore.ts";
 import * as TurnItemPositionStore from "../TurnItemPositionStore.ts";
+import * as BotsCatalogService from "../../bots/BotsCatalogService.ts";
 import * as RuntimeRequestService from "../RuntimeRequestService.ts";
 import * as ThreadCommandExecutor from "../ThreadCommandExecutor.ts";
 import * as ThreadForkService from "../ThreadForkService.ts";
@@ -480,6 +481,10 @@ export function layerWithRegistry<Error>(
       ),
     ),
   );
+  const layerBotsCatalogProvided = BotsCatalogService.layer.pipe(
+    Layer.provide(layerServerConfig),
+    Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+  );
   const layerProviderTurnStartServiceProvided = ProviderTurnStartService.layer.pipe(
     Layer.provide(
       Layer.mergeAll(
@@ -501,6 +506,7 @@ export function layerWithRegistry<Error>(
           setupDone: () => Effect.void,
           runSetupOnce: (_worktreePath, setup) => setup,
         }),
+        layerBotsCatalogProvided,
       ),
     ),
   );
@@ -628,6 +634,7 @@ export function layerWithRegistry<Error>(
     layerContinuationWorkerProvided,
     layerCommandOutputHubProvided,
     ThreadCommandExecutor.layer,
+    layerBotsCatalogProvided,
   ).pipe(
     Layer.provide(ProviderTurnStartServiceTestkit.layer),
     Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),

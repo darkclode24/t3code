@@ -820,6 +820,7 @@ function hasTitleSetBeforeFirstMessage(
 ): boolean {
   if (thread.titleRenamed === true) return true;
   const title = thread.title.trim();
+  if (thread.bot !== undefined && title === thread.bot.name.trim()) return false;
   return (
     thread.forkedFrom === null &&
     thread.lineage.sideChat !== true &&
@@ -4378,6 +4379,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         ? {}
         : { delegatedFrom: command.delegatedFrom }),
       ...(command.workflowRun === undefined ? {} : { workflowRun: command.workflowRun }),
+      ...(command.bot === undefined ? {} : { bot: command.bot }),
       lineage: {
         parentThreadId: null,
         relationshipToParent: null,

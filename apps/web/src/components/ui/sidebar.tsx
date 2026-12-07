@@ -117,6 +117,13 @@ function useSidebarVisibility() {
   return isMobile ? openMobile : open;
 }
 
+/** Whether the sidebar is currently visible; defaults to true outside a SidebarProvider. */
+function useOptionalSidebarVisibility() {
+  const context = React.use(SidebarContext);
+  if (!context) return true;
+  return context.isMobile ? context.openMobile : context.open;
+}
+
 /** Whether the mobile sidebar sheet covers the page; false outside a SidebarProvider. */
 function useMobileSidebarSheetMounted() {
   const context = React.use(SidebarContext);
@@ -1040,6 +1047,7 @@ export {
   SidebarRail,
   SidebarTrigger,
   useMobileSidebarSheetMounted,
+  useOptionalSidebarVisibility,
   useSidebar,
   useSidebarMobile,
   useSidebarVisibility,

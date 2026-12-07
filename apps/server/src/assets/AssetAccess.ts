@@ -16,8 +16,11 @@ import {
   SOURCE_CONTROL_MEDIA_ASSET,
   ThreadId,
   NativeAppIconReference,
+  PluginAssetId,
+  PluginId,
   TurnItemId,
   EnvironmentThemeId,
+  pluginAssetExtensionForMimeType,
 } from "@t3tools/contracts";
 import {
   hostPreviewMimeTypeFromExtension,
@@ -208,6 +211,15 @@ const AssetClaimsSchema = Schema.Union([
     url: Schema.String,
     cwd: Schema.String,
     repository: Schema.optionalKey(Schema.String),
+    expiresAt: Schema.Number,
+  }),
+  Schema.Struct({
+    version: Schema.Literal(1),
+    kind: Schema.Literal("plugin-asset"),
+    pluginId: PluginId,
+    assetId: PluginAssetId,
+    extension: Schema.String,
+    mimeType: Schema.String,
     expiresAt: Schema.Number,
   }),
 ]);
@@ -1033,6 +1045,35 @@ export const issueAssetUrl = Effect.fn("AssetAccess.issueAssetUrl")(function* (i
   };
 });
 
+export const issuePluginAssetReadUrl = Effect.fn("AssetAccess.issuePluginAssetReadUrl")(
+  function* (input: {
+    readonly pluginId: PluginId;
+    readonly assetId: PluginAssetId;
+    readonly extension: string;
+    readonly mimeType: string;
+    readonly ttlMs: number;
+  }) {
+    const expiresAt = (yield* Clock.currentTimeMillis) + input.ttlMs;
+    const claims: AssetClaims = {
+      version: 1,
+      kind: "plugin-asset",
+      pluginId: input.pluginId,
+      assetId: input.assetId,
+      extension: input.extension,
+      mimeType: input.mimeType,
+      expiresAt,
+    };
+    const encodedPayload = base64UrlEncode(encodeAssetClaims(claims));
+    const signer = yield* AssetSigner.AssetSigner;
+    const signature = yield* signer.sign(encodedPayload);
+    const fileName = `${input.assetId}${input.extension}`;
+    return {
+      relativeUrl: `${ASSET_ROUTE_PREFIX}/${encodedPayload}.${signature}/${encodeURIComponent(fileName)}`,
+      expiresAt,
+    };
+  },
+);
+
 export const resolveAsset = Effect.fn("AssetAccess.resolveAsset")(function* (
   token: string,
   relativePath: string,
@@ -1151,6 +1192,48 @@ export const resolveAsset = Effect.fn("AssetAccess.resolveAsset")(function* (
     const nativeAppIconResolver = yield* NativeAppIconResolver.NativeAppIconResolver;
     const iconPath = yield* nativeAppIconResolver.resolve(claims.app);
     return iconPath ? ({ kind: "file", path: iconPath } satisfies ResolvedAsset) : null;
+  }
+
+  if (claims.kind === "plugin-asset") {
+    const expectedExtension = pluginAssetExtensionForMimeType(claims.mimeType);
+    if (
+      expectedExtension === null ||
+      claims.extension !== expectedExtension ||
+      !/^\.[a-z0-9]{1,8}$/.test(claims.extension)
+    ) {
+      return null;
+    }
+    const config = yield* ServerConfig.ServerConfig;
+    const path = yield* Path.Path;
+    const fileSystem = yield* FileSystem.FileSystem;
+    const pluginDir = path.resolve(config.stateDir, "plugins", "assets", `p-${claims.pluginId}`);
+    const filePath = path.resolve(pluginDir, `${claims.assetId}${claims.extension}`);
+    const relative = path.relative(pluginDir, filePath);
+    if (
+      relative === "" ||
+      relative.startsWith("..") ||
+      path.isAbsolute(relative) ||
+      relative.includes(path.sep)
+    ) {
+      return null;
+    }
+    const info = yield* ProjectFaviconResolver.optionOnNotFound(fileSystem.stat(filePath)).pipe(
+      Effect.tapError((cause) =>
+        Effect.logError("Failed to inspect plugin asset.", {
+          pluginId: claims.pluginId,
+          assetId: claims.assetId,
+          path: filePath,
+          cause,
+        }),
+      ),
+      Effect.orElseSucceed(() => Option.none()),
+    );
+    if (Option.isNone(info) || info.value.type !== "File") return null;
+    return {
+      kind: "file",
+      path: filePath,
+      mimeType: claims.mimeType,
+    } satisfies ResolvedAsset;
   }
 
   const decodedPath = decodeRelativePath(relativePath);

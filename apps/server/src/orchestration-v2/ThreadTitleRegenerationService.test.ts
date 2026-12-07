@@ -1,6 +1,7 @@
 import { assert, describe, it, vi } from "@effect/vitest";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
+  BotId,
   CommandId,
   type ChatAttachment,
   EventId,
@@ -11,6 +12,7 @@ import {
   ProviderThreadId,
   RunId,
   TextGenerationError,
+  type ThreadBotBinding,
   ThreadId,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
@@ -402,6 +404,128 @@ describe("ThreadTitleRegenerationService", () => {
         }
       }).pipe(Effect.provide(harness.layer));
     }),
+  );
+
+  it.effect(
+    "auto-titles a bot thread with its default bot title on first message while keeping manually renamed bot threads",
+    () =>
+      Effect.gen(function* () {
+        const harness = makeHarness({
+          generateTitle: () => Effect.succeed({ title: "Stopwatch plugin" }),
+        });
+        yield* Effect.gen(function* () {
+          const threads = yield* ThreadManagement.ThreadManagementService;
+          const outbox = yield* EffectOutbox.EffectOutboxV2;
+          const titleRegeneration = yield* ThreadTitleRegeneration.ThreadTitleRegenerationService;
+
+          const botBinding: ThreadBotBinding = {
+            botId: BotId.make("plugin-creator"),
+            revisionId: "rev-1",
+            name: "Plugin Creator",
+            icon: "puzzle",
+            color: "violet",
+          };
+
+          const autoThreadId = ThreadId.make("thread:title:bot:auto");
+          yield* threads.dispatch({
+            type: "thread.create",
+            commandId: CommandId.make("command:title:bot:auto:create"),
+            threadId: autoThreadId,
+            projectId,
+            title: botBinding.name,
+            titleRenamed: false,
+            modelSelection,
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: null,
+            bot: botBinding,
+            createdBy: "user",
+            creationSource: "web",
+          });
+
+          const autoRequestId = CommandId.make("command:title:bot:auto:message");
+          const autoMessageId = MessageId.make("command:title:bot:auto:message:msg");
+          yield* threads.dispatch({
+            type: "message.dispatch",
+            commandId: autoRequestId,
+            threadId: autoThreadId,
+            messageId: autoMessageId,
+            text: "Build a stopwatch plugin",
+            titleSeed: "Build a stopwatch plugin",
+            attachments: [],
+            modelSelection,
+            dispatchMode: { type: "defer_start" },
+            createdBy: "user",
+            creationSource: "web",
+          });
+
+          assert.equal(
+            (yield* outbox.listByCommandId(autoRequestId)).some(
+              (effect) => effect.request.type === "thread-title.generate",
+            ),
+            true,
+          );
+          yield* titleRegeneration.execute({
+            threadId: autoThreadId,
+            requestId: autoRequestId,
+            kind: { type: "initial", messageId: autoMessageId },
+          });
+
+          const autoSettled = yield* threads.getThreadProjection(autoThreadId);
+          assert.equal(autoSettled.thread.title, "Stopwatch plugin");
+          assert.deepEqual(autoSettled.thread.bot, botBinding);
+
+          const renamedThreadId = ThreadId.make("thread:title:bot:renamed");
+          yield* threads.dispatch({
+            type: "thread.create",
+            commandId: CommandId.make("command:title:bot:renamed:create"),
+            threadId: renamedThreadId,
+            projectId,
+            title: botBinding.name,
+            titleRenamed: false,
+            modelSelection,
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: null,
+            bot: botBinding,
+            createdBy: "user",
+            creationSource: "web",
+          });
+          yield* threads.dispatch({
+            type: "thread.metadata.update",
+            commandId: CommandId.make("command:title:bot:renamed:update"),
+            threadId: renamedThreadId,
+            title: "My custom bot thread",
+          });
+
+          const renamedRequestId = CommandId.make("command:title:bot:renamed:message");
+          yield* threads.dispatch({
+            type: "message.dispatch",
+            commandId: renamedRequestId,
+            threadId: renamedThreadId,
+            messageId: MessageId.make("command:title:bot:renamed:message:msg"),
+            text: "Build a stopwatch plugin",
+            titleSeed: "Build a stopwatch plugin",
+            attachments: [],
+            modelSelection,
+            dispatchMode: { type: "defer_start" },
+            createdBy: "user",
+            creationSource: "web",
+          });
+
+          const renamedSettled = yield* threads.getThreadProjection(renamedThreadId);
+          assert.equal(renamedSettled.thread.title, "My custom bot thread");
+          assert.deepEqual(renamedSettled.thread.bot, botBinding);
+          assert.equal(
+            (yield* outbox.listByCommandId(renamedRequestId)).some(
+              (effect) => effect.request.type === "thread-title.generate",
+            ),
+            false,
+          );
+        }).pipe(Effect.provide(harness.layer));
+      }),
   );
 
   it.effect("arms and clears the regeneration marker through metadata commands", () =>

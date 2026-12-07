@@ -878,3 +878,32 @@ it.effect("fleet case worlds survive decoding and reach the product-backed runne
     }
   }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
+
+it("decodes and grades the plugin discovery eval cases", () => {
+  const lines = NodeFS.readFileSync(new URL("./cases/plugins.ndjson", import.meta.url), "utf8")
+    .trim()
+    .split("\n")
+    .map((line) => decodeDeviceCase(line));
+  assert.equal(lines.length, 2);
+  const pluginCase = lines.find((c) => c.id === "pomodoro-widget-discovers-t3-plugin")!;
+  assert.isTrue(
+    gradeSample(pluginCase.expect, {
+      calls: [
+        {
+          step: 0,
+          tool: "t3_plugin",
+          input: { action: "upsert", placement: "floating" },
+        },
+      ],
+      text: "Installed pomodoro widget.",
+      stopReason: "end_turn",
+    }).every((check) => check.pass),
+  );
+  assert.isFalse(
+    gradeSample(pluginCase.expect, {
+      calls: [],
+      text: "Created src/Pomodoro.tsx",
+      stopReason: "end_turn",
+    }).every((check) => check.pass),
+  );
+});

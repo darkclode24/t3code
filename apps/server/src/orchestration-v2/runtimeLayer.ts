@@ -1,3 +1,4 @@
+import * as BotLaunchService from "../bots/BotLaunchService.ts";
 import * as WorktreeBranchSync from "./WorktreeBranchSync.ts";
 import * as GuestShareService from "../guest/GuestShareService.ts";
 import * as UsageLimitRecoveryWorker from "./UsageLimitRecoveryWorker.ts";
@@ -70,6 +71,7 @@ import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as FeedbackStore from "../feedback/FeedbackStore.ts";
 import * as WorkspaceFolders from "../workspace/WorkspaceFolders.ts";
 import * as TaskFolderStore from "../workspace/TaskFolderStore.ts";
+import * as BotsCatalogService from "../bots/BotsCatalogService.ts";
 
 export const layerEventInfrastructure = Layer.mergeAll(
   OrchestrationEventStore.layer,
@@ -199,6 +201,7 @@ const layerProviderTurnStartServiceProvided = ProviderTurnStartService.layer.pip
       layerRuntimePolicyProvided,
       TurnItemPositionStore.layer,
       layerThreadWorktreeRestore,
+      BotsCatalogService.layer,
     ),
   ),
 );
@@ -353,6 +356,16 @@ const layerScheduledTaskProvided = ScheduledTaskService.layer.pipe(
     ),
   ),
 );
+const layerBotLaunchProvided = BotLaunchService.layer.pipe(
+  Layer.provide(
+    Layer.mergeAll(
+      BotsCatalogService.layer,
+      layerManagedProjectFoldersProvided,
+      layerThreadLaunchProvided,
+      layerThreadManagementProvided,
+    ).pipe(Layer.provideMerge(layerProjectService)),
+  ),
+);
 const layerThreadWorkspaceServiceProvided = ThreadWorkspaceService.layer.pipe(
   Layer.provide(
     Layer.mergeAll(
@@ -447,7 +460,7 @@ export const layer = Layer.mergeAll(
   layerProviderRuntimeRecoveryProvided,
   layerProjectionMaintenanceProvided,
   layerLegacyV1ThreadImporterProvided,
-);
+).pipe(Layer.provideMerge(BotsCatalogService.layer));
 
 export const layerProduction = Layer.mergeAll(
   WorktreeBranchSync.layer.pipe(
@@ -456,6 +469,7 @@ export const layerProduction = Layer.mergeAll(
   layer,
   layerManagedProjectFoldersProvided,
   layerThreadLaunchProvided,
+  layerBotLaunchProvided,
   layerThreadImportProvided,
   layerScheduledTaskProvided,
   layerWorkflowsProvided,

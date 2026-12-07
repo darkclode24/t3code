@@ -100,6 +100,8 @@ import * as ServerSecretStore from "../src/auth/ServerSecretStore.ts";
 import * as SessionStore from "../src/auth/SessionStore.ts";
 import * as BackgroundPolicy from "../src/background/BackgroundPolicy.ts";
 import * as HostPowerMonitor from "../src/background/HostPowerMonitor.ts";
+import * as BotLaunchService from "../src/bots/BotLaunchService.ts";
+import * as BotsCatalogService from "../src/bots/BotsCatalogService.ts";
 import * as CheckpointDiffQuery from "../src/checkpointing/CheckpointDiffQuery.ts";
 import * as NpmRelease from "../src/cloud/npmRelease.ts";
 import * as ServerSelfUpdate from "../src/cloud/selfUpdate.ts";
@@ -147,6 +149,7 @@ import * as ThreadHandoff from "../src/peer/handoff/ThreadHandoff.ts";
 import * as DatabaseStorage from "../src/persistence/DatabaseStorage.ts";
 import * as OrchestrationEventStore from "../src/persistence/OrchestrationEventStore.ts";
 import * as SqlitePersistence from "../src/persistence/Sqlite.ts";
+import * as PluginService from "../src/plugins/PluginService.ts";
 import * as ManagedPolicy from "../src/policy/ManagedPolicy.ts";
 import * as PreviewManager from "../src/preview/Manager.ts";
 import * as PortScanner from "../src/preview/PortScanner.ts";
@@ -1533,6 +1536,9 @@ const runModeBenchmark = Effect.fn("wireBench.runModeBenchmark")(function* (
           markDisconnected: () => Effect.void,
           awaitInvalidation: () => Effect.never,
         }),
+        Layer.mock(PluginService.PluginService)({}),
+        Layer.mock(BotsCatalogService.BotsCatalogService)({}),
+        Layer.mock(BotLaunchService.BotLaunchService)({}),
       ).pipe(Layer.provideMerge(layerConfigAndAuth));
 
       class BenchmarkHttpApi extends HttpApi.make("environment")

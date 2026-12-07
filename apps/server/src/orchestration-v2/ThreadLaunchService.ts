@@ -133,6 +133,8 @@ export interface ThreadLaunchInput {
   readonly delegatedFrom?: OrchestrationV2DelegatedFrom;
   /** The workflow run this thread is an agent step of. */
   readonly workflowRun?: OrchestrationV2WorkflowOrigin;
+  /** The bot binding frozen onto this thread at launch, if any. */
+  readonly bot?: import("@t3tools/contracts").ThreadBotBinding;
 }
 
 type PreparationInput = Pick<
@@ -1635,6 +1637,7 @@ const make = Effect.gen(function* () {
                   ? {}
                   : { delegatedFrom: input.delegatedFrom }),
                 ...(input.workflowRun === undefined ? {} : { workflowRun: input.workflowRun }),
+                ...(input.bot === undefined ? {} : { bot: input.bot }),
                 createdBy: input.createdBy,
                 creationSource: input.creationSource,
                 ...(initialMessage === undefined

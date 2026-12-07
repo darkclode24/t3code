@@ -82,6 +82,7 @@ import { RightPanelTabs, type RightPanelTabsHandle } from "~/components/RightPan
 import { WorkspaceBreadcrumb, WorkspaceBreadcrumbItem } from "~/components/WorkspaceBreadcrumb";
 import { WorkspacePageContainer } from "~/components/WorkspacePageContainer";
 import { WorkspacePageHeader } from "~/components/WorkspacePageHeader";
+import { PluginStatusPills } from "~/components/plugins/PluginStatusPills";
 import { PanelLayoutControls } from "~/components/chat/PanelLayoutControls";
 import { Button } from "~/components/ui/button";
 import {
@@ -737,6 +738,7 @@ export function IssuesPage() {
               className="flex items-center gap-1 [-webkit-app-region:no-drag]"
               data-workspace-titlebar-controls
             >
+              <PluginStatusPills />
               <PanelLayoutControls
                 showTerminalControl={false}
                 showThreadPanelControl={false}

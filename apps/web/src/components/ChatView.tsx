@@ -1,4 +1,6 @@
+import { PluginId } from "@t3tools/contracts";
 import { m } from "../i18n/messages";
+import { useEnvironmentPluginCatalog } from "./plugins/pluginLayoutStore";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { useGT, useMessages, plural, part as gtPart } from "gt-react";
 import { ChildThreadApprovals } from "./chat/ChildThreadApprovals";
@@ -1293,9 +1295,28 @@ export default function ChatView(props: ChatViewProps) {
   const rightPanelOpen = rightPanelState.isOpen;
   const { active: panelAnimationsActive, durationMs: panelAnimationDurationMs } =
     usePanelAnimationSettings();
+  const pluginCatalog = useEnvironmentPluginCatalog(activeThreadRef?.environmentId ?? null);
+  const enabledRightPanelPluginIds = new Set(
+    pluginCatalog.plugins
+      .filter((plugin) => plugin.manifest.enabled && plugin.manifest.placement === "right-panel")
+      .map((plugin) => plugin.manifest.id),
+  );
+  const visibleRightPanelSurfaces = pluginCatalog.hasInitialSnapshot
+    ? rightPanelState.surfaces.filter(
+        (surface) =>
+          surface.kind !== "plugin" ||
+          enabledRightPanelPluginIds.has(PluginId.make(surface.pluginId)),
+      )
+    : rightPanelState.surfaces;
+  const visibleActiveRightPanelSurface =
+    activeRightPanelSurface?.kind === "plugin" &&
+    pluginCatalog.hasInitialSnapshot &&
+    !enabledRightPanelPluginIds.has(PluginId.make(activeRightPanelSurface.pluginId))
+      ? (visibleRightPanelSurfaces.at(-1) ?? null)
+      : activeRightPanelSurface;
   const rightPanelPresenceValue = {
-    activeSurface: activeRightPanelSurface,
-    surfaces: rightPanelState.surfaces,
+    activeSurface: visibleActiveRightPanelSurface,
+    surfaces: visibleRightPanelSurfaces,
   };
   const rightPanelPresence = usePanelPresence(
     rightPanelOpen && activeThreadRef !== null,
@@ -3109,6 +3130,11 @@ export default function ChatView(props: ChatViewProps) {
   });
 
   const rightPanelTabsRef = useRef<RightPanelTabsHandle>(null);
+  const addPluginSurfaceStable = useStableCallback((pluginId: PluginId) => {
+    if (activeThreadRef) {
+      useRightPanelStore.getState().openPlugin(activeThreadRef, pluginId);
+    }
+  });
   const closeActiveRightPanelSurfaceStable = useStableCallback(() => {
     if (rightPanelTabsRef.current?.closeSelectedTabs()) return;
     if (activeRightPanelSurface) closeRightPanelSurface(activeRightPanelSurface);
@@ -4592,6 +4618,7 @@ export default function ChatView(props: ChatViewProps) {
           onAddPullRequests={addPullRequestsSurfaceStable}
           onAddDevice={addDeviceSurfaceStable}
           onAddSideChat={sideChatsOffered ? openSideChatStable : undefined}
+          onAddPlugin={addPluginSurfaceStable}
           browserAvailable={canOperatePreview && browserAvailable}
           terminalAvailable={activeProject !== null && canOperateTerminal}
           diffAvailable={diffAvailable}

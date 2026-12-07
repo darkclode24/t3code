@@ -13377,5 +13377,68 @@
   "3f48a92617b7e6ce": "Pinned",
   "f505b62311ba6476": "Other environments",
   "3b4b7b3a42fdd919": ["Unpin ", ["title"]],
-  "d026e4c5624bd14c": ["Pin ", ["title"]]
+  "d026e4c5624bd14c": ["Pin ", ["title"]],
+  "2ccfabfd4684b71f": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Updated plugins ", ["count"], " time"],
+        "other": ["Updated plugins ", ["count"], " times"]
+      }
+    ]
+  ],
+  "0ed7445f354a5b52": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to update plugins ", ["count"], " time"],
+        "other": ["Tried to update plugins ", ["count"], " times"]
+      }
+    ]
+  ],
+  "eae3a3b25c324f87": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Updated bots ", ["count"], " time"],
+        "other": ["Updated bots ", ["count"], " times"]
+      }
+    ]
+  ],
+  "07a571e19438dad5": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to update bots ", ["count"], " time"],
+        "other": ["Tried to update bots ", ["count"], " times"]
+      }
+    ]
+  ],
+  "458ee289eb1d062d": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Launched ", ["count"], " bot thread"],
+        "other": ["Launched ", ["count"], " bot threads"]
+      }
+    ]
+  ],
+  "097764506ded94ed": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Tried to launch ", ["count"], " bot thread"],
+        "other": ["Tried to launch ", ["count"], " bot threads"]
+      }
+    ]
+  ],
+  "350545d5318ec5f1": "Manage a window plugin",
+  "35394f8425412f7b": "Manage a bot",
+  "5057b94b22da85a3": "Launch a bot thread"
 }

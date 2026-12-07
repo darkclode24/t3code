@@ -14645,5 +14645,80 @@
   "3f48a92617b7e6ce": "Przypięte",
   "f505b62311ba6476": "Pozostałe środowiska",
   "3b4b7b3a42fdd919": ["Odepnij ", ["title"]],
-  "d026e4c5624bd14c": ["Przypnij ", ["title"]]
+  "d026e4c5624bd14c": ["Przypnij ", ["title"]],
+  "2ccfabfd4684b71f": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Zaktualizowano wtyczki ", ["count"], " raz"],
+        "few": ["Zaktualizowano wtyczki ", ["count"], " razy"],
+        "many": ["Zaktualizowano wtyczki ", ["count"], " razy"],
+        "other": ["Zaktualizowano wtyczki ", ["count"], " razy"]
+      }
+    ]
+  ],
+  "0ed7445f354a5b52": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Próbowano zaktualizować wtyczki ", ["count"], " raz"],
+        "few": ["Próbowano zaktualizować wtyczki ", ["count"], " razy"],
+        "many": ["Próbowano zaktualizować wtyczki ", ["count"], " razy"],
+        "other": ["Próbowano zaktualizować wtyczki ", ["count"], " razy"]
+      }
+    ]
+  ],
+  "eae3a3b25c324f87": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Zaktualizowano boty ", ["count"], " raz"],
+        "few": ["Zaktualizowano boty ", ["count"], " razy"],
+        "many": ["Zaktualizowano boty ", ["count"], " razy"],
+        "other": ["Zaktualizowano boty ", ["count"], " razy"]
+      }
+    ]
+  ],
+  "07a571e19438dad5": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Próbowano zaktualizować boty ", ["count"], " raz"],
+        "few": ["Próbowano zaktualizować boty ", ["count"], " razy"],
+        "many": ["Próbowano zaktualizować boty ", ["count"], " razy"],
+        "other": ["Próbowano zaktualizować boty ", ["count"], " razy"]
+      }
+    ]
+  ],
+  "458ee289eb1d062d": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Uruchomiono ", ["count"], " wątek bota"],
+        "few": ["Uruchomiono ", ["count"], " wątki bota"],
+        "many": ["Uruchomiono ", ["count"], " wątków bota"],
+        "other": ["Uruchomiono ", ["count"], " wątku bota"]
+      }
+    ]
+  ],
+  "097764506ded94ed": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Próbowano uruchomić ", ["count"], " wątek bota"],
+        "few": ["Próbowano uruchomić ", ["count"], " wątki bota"],
+        "many": ["Próbowano uruchomić ", ["count"], " wątków bota"],
+        "other": ["Próbowano uruchomić ", ["count"], " wątku bota"]
+      }
+    ]
+  ],
+  "350545d5318ec5f1": "Zarządzaj wtyczką okna",
+  "35394f8425412f7b": "Zarządzaj botem",
+  "5057b94b22da85a3": "Uruchom wątek bota"
 }

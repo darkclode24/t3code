@@ -5,8 +5,11 @@ import {
   type ModelSelection,
   ProviderDriverKind,
   ProviderInstanceId,
+  type ProviderOptionChoice,
   type ProviderOptionDescriptor,
   type ProviderOptionSelection,
+  type SelectProviderOptionDescriptor,
+  type ServerProvider,
 } from "@t3tools/contracts";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -599,4 +602,64 @@ export function applyClaudePromptEffortPrefix(
     return trimmed;
   }
   return `Ultrathink:\n${trimmed}`;
+}
+
+const REASONING_SELECT_OPTION_IDS: ReadonlyArray<string> = [
+  "reasoningEffort",
+  "effort",
+  "reasoning",
+  "variant",
+  "reasoning_effort",
+  "thinking_level",
+  "thought_level",
+  "thinking",
+];
+
+export function getReasoningSelectDescriptor(
+  caps: ModelCapabilities | null | undefined,
+): SelectProviderOptionDescriptor | null {
+  const selectDescriptors = (caps?.optionDescriptors ?? []).filter(
+    (descriptor): descriptor is SelectProviderOptionDescriptor => descriptor.type === "select",
+  );
+  const roleMarked = selectDescriptors.find((descriptor) => descriptor.role === "reasoning");
+  if (roleMarked) return roleMarked;
+  for (const id of REASONING_SELECT_OPTION_IDS) {
+    const known = selectDescriptors.find((descriptor) => descriptor.id === id);
+    if (known) return known;
+  }
+  return null;
+}
+
+export function getSelectableReasoningChoices(
+  descriptor: SelectProviderOptionDescriptor,
+): ReadonlyArray<ProviderOptionChoice> {
+  return descriptor.options.filter(
+    (option) =>
+      option.id !== DEFAULT_VARIANT_CHOICE_ID &&
+      !descriptor.promptInjectedValues?.includes(option.id),
+  );
+}
+
+export function applyReasoningLevelToModelSelection(
+  selection: ModelSelection,
+  providers: ReadonlyArray<Pick<ServerProvider, "instanceId" | "driver" | "models">>,
+  reasoningLevel: string | null | undefined,
+): ModelSelection {
+  const trimmed = trimOrNull(reasoningLevel);
+  if (!trimmed) return selection;
+  const provider = providers.find((candidate) => candidate.instanceId === selection.instanceId);
+  if (!provider) return selection;
+  const resolvedSlug =
+    resolveSelectableModel(provider.driver, selection.model, provider.models) ?? selection.model;
+  const model = provider.models.find((candidate) => candidate.slug === resolvedSlug);
+  const descriptor = getReasoningSelectDescriptor(model?.capabilities);
+  if (!descriptor) return selection;
+  if (!getSelectableReasoningChoices(descriptor).some((choice) => choice.id === trimmed)) {
+    return selection;
+  }
+  const nextOptions: Array<ProviderOptionSelection> = [
+    ...(selection.options ?? []).filter((option) => option.id !== descriptor.id),
+    { id: descriptor.id, value: trimmed },
+  ];
+  return createModelSelection(selection.instanceId, selection.model, nextOptions);
 }

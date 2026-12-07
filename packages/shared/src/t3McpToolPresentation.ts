@@ -92,6 +92,9 @@ export type T3McpToolSummaryAction =
   | "device"
   | "html-preview"
   | "html-render"
+  | "plugin-manage"
+  | "bot-manage"
+  | "bot-launch"
   | "send-to-user";
 
 export interface T3McpToolDefinition {
@@ -469,6 +472,9 @@ const T3_MCP_TOOLS: Readonly<Record<string, T3McpToolDefinition>> = {
   t3_thread_send_attachments: tool(["Send", "Sending", "Sent", "attachments"], "attachment-send"),
   html_preview: tool(["Preview", "Previewing", "Previewed", "an HTML page"], "html-preview"),
   html_render: tool(["Render", "Rendering", "Rendered", "an HTML page"], "html-render"),
+  t3_plugin: tool(["Manage", "Managing", "Managed", "a window plugin"], "plugin-manage"),
+  t3_bot: tool(["Manage", "Managing", "Managed", "a bot"], "bot-manage"),
+  t3_bot_launch: tool(["Launch", "Launching", "Launched", "a bot thread"], "bot-launch"),
   send_to_user: tool(["Send", "Sending", "Sent", "a message"], "send-to-user"),
 };
 

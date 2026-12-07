@@ -13630,5 +13630,68 @@
   "3f48a92617b7e6ce": "Angeheftet",
   "f505b62311ba6476": "Andere Umgebungen",
   "3b4b7b3a42fdd919": [["title"], " loslösen"],
-  "d026e4c5624bd14c": [["title"], " anheften"]
+  "d026e4c5624bd14c": [["title"], " anheften"],
+  "2ccfabfd4684b71f": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Plugins ", ["count"], " Mal aktualisiert"],
+        "other": ["Plugins ", ["count"], " Mal aktualisiert"]
+      }
+    ]
+  ],
+  "0ed7445f354a5b52": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Versucht, Plugins ", ["count"], " Mal zu aktualisieren"],
+        "other": ["Versucht, Plugins ", ["count"], " Mal zu aktualisieren"]
+      }
+    ]
+  ],
+  "eae3a3b25c324f87": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Bots ", ["count"], " Mal aktualisiert"],
+        "other": ["Bots ", ["count"], " Mal aktualisiert"]
+      }
+    ]
+  ],
+  "07a571e19438dad5": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Versucht, Bots ", ["count"], " Mal zu aktualisieren"],
+        "other": ["Versucht, Bots ", ["count"], " Mal zu aktualisieren"]
+      }
+    ]
+  ],
+  "458ee289eb1d062d": [
+    [
+      "count",
+      "plural",
+      {
+        "one": [["count"], " Bot-Thread gestartet"],
+        "other": [["count"], " Bot-Threads gestartet"]
+      }
+    ]
+  ],
+  "097764506ded94ed": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Versucht, ", ["count"], " Bot-Thread zu starten"],
+        "other": ["Versucht, ", ["count"], " Bot-Threads zu starten"]
+      }
+    ]
+  ],
+  "350545d5318ec5f1": "Fenster-Plugin verwalten",
+  "35394f8425412f7b": "Bot verwalten",
+  "5057b94b22da85a3": "Bot-Thread starten"
 }

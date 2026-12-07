@@ -39,6 +39,7 @@ import * as Semaphore from "effect/Semaphore";
 import * as EffectAcpErrors from "effect-acp/errors";
 
 import * as ServerConfig from "../config.ts";
+import * as BotsCatalogService from "../bots/BotsCatalogService.ts";
 import {
   CLAUDE_PROVIDER,
   CLAUDE_QUERY_ENDED_BEFORE_TURN_DETAIL,
@@ -417,6 +418,7 @@ export const layer: Layer.Layer<
   | TurnItemPositionStore.TurnItemPositionStoreV2
   | TaskFolders.TaskFolders
   | ThreadWorktreeRestore
+  | BotsCatalogService.BotsCatalogService
 > = Layer.effect(
   ProviderTurnStartServiceV2,
   Effect.gen(function* () {
@@ -436,6 +438,7 @@ export const layer: Layer.Layer<
     const restoreMissingWorktree = yield* makeRestoreMissingWorktree;
     const worktreeRestore = yield* ThreadWorktreeRestore;
     const turnItemPositions = yield* TurnItemPositionStore.TurnItemPositionStoreV2;
+    const botsCatalog = yield* BotsCatalogService.BotsCatalogService;
 
     // Build draining callbacks outside startup scope so they cannot retain full thread history.
     const makeRunControls = (input: {
@@ -1185,6 +1188,25 @@ export const layer: Layer.Layer<
         checkpointScope,
         sourceOrdinalWithinScope,
       });
+      let botInstructions: ProviderAdapter.ProviderAdapterV2BotInstructions | undefined;
+      if (projection.thread.bot !== undefined) {
+        const revisionResult = yield* Effect.result(
+          botsCatalog.readRevision(projection.thread.bot.revisionId),
+        );
+        if (revisionResult._tag === "Failure") {
+          yield* settleStartFailure({
+            signal: "bot-revision-read-failure",
+            title: "Bot instructions could not be loaded",
+            error: revisionResult.failure,
+            message: `Bot instructions for "${projection.thread.bot.name}" could not be loaded (${revisionResult.failure.message}).`,
+          });
+          return;
+        }
+        botInstructions = {
+          revisionId: revisionResult.success.revisionId,
+          text: revisionResult.success.formattedInstructions,
+        };
+      }
       const brokenNativeThread = providerThread.status === "error";
       // Opened without the broken native id, a session that was not live starts fresh.
       const opensFreshSession =
@@ -1197,6 +1219,7 @@ export const layer: Layer.Layer<
           providerSessionId,
           modelSelection: run.modelSelection,
           runtimePolicy: resolvedRuntimePolicy,
+          ...(botInstructions === undefined ? {} : { botInstructions }),
           expectedDriver: providerThread.nativeThreadRef?.driver ?? providerThread.driver,
           ...(existingSessionProjection === undefined
             ? {}
@@ -2828,6 +2851,7 @@ export const layer: Layer.Layer<
         },
         modelSelection: run.modelSelection,
         runtimePolicy: resolvedRuntimePolicy,
+        ...(botInstructions === undefined ? {} : { botInstructions }),
       });
     });
 

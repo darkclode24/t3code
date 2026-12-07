@@ -34,6 +34,7 @@ const RIGHT_PANEL_KINDS = [
   "thread",
   "linked-thread",
   "workflow-run",
+  "plugin",
 ] as const;
 export type RightPanelKind = (typeof RIGHT_PANEL_KINDS)[number];
 
@@ -119,6 +120,11 @@ export type RightPanelSurface =
       environmentId: string;
       runId: string;
       title: string;
+    }
+  | {
+      id: `plugin:${string}`;
+      kind: "plugin";
+      pluginId: string;
     };
 
 export type ThreadSurface = { id: `thread:${string}`; kind: "thread"; threadId: ThreadId };
@@ -201,7 +207,14 @@ interface RightPanelStoreState {
     ref: ScopedThreadRef,
     kind: Exclude<
       RightPanelKind,
-      "file" | "terminal" | "pull-request" | "issue" | "thread" | "linked-thread" | "workflow-run"
+      | "file"
+      | "terminal"
+      | "pull-request"
+      | "issue"
+      | "thread"
+      | "linked-thread"
+      | "workflow-run"
+      | "plugin"
     >,
   ) => void;
   /** Opens a side chat or subagent of `ref`'s environment as a tab; `ref` itself has no tab. */
@@ -245,6 +258,8 @@ interface RightPanelStoreState {
     ref: ScopedThreadRef,
     target: { environmentId: string; runId: string; title: string },
   ) => void;
+  openPlugin: (ref: ScopedThreadRef, pluginId: string, automatic?: boolean) => void;
+  reconcilePluginSurfaces: (ref: ScopedThreadRef, enabledPluginIds: ReadonlyArray<string>) => void;
   setPullRequestDetailTab: (
     ref: ScopedThreadRef,
     surfaceId: string,
@@ -291,7 +306,14 @@ interface RightPanelStoreState {
     ref: ScopedThreadRef,
     kind: Exclude<
       RightPanelKind,
-      "file" | "terminal" | "pull-request" | "issue" | "thread" | "linked-thread" | "workflow-run"
+      | "file"
+      | "terminal"
+      | "pull-request"
+      | "issue"
+      | "thread"
+      | "linked-thread"
+      | "workflow-run"
+      | "plugin"
     >,
   ) => void;
   setThreadPanelOpen: (
@@ -330,6 +352,7 @@ const singletonSurface = (
     | "thread"
     | "linked-thread"
     | "workflow-run"
+    | "plugin"
   >,
 ): RightPanelSurface => {
   switch (kind) {
@@ -780,6 +803,20 @@ export function migratePersistedRightPanelState(persistedState: unknown): {
                         }),
                       ];
                     }
+                    if (surface.kind === "plugin") {
+                      if (typeof surface.pluginId !== "string" || surface.pluginId.length === 0) {
+                        return [];
+                      }
+                      const migrated = {
+                        id: `plugin:${surface.pluginId}`,
+                        kind: "plugin",
+                        pluginId: surface.pluginId,
+                      } as const;
+                      if (migrated.id !== surface.id)
+                        renamedSurfaceIds.set(surface.id, migrated.id);
+                      savedIdOf.set(migrated, surface.id);
+                      return [migrated];
+                    }
                     if (surface.kind !== "terminal") return [surface];
                     if (
                       !("resourceId" in surface) ||
@@ -1112,6 +1149,38 @@ export const useRightPanelStore = create<RightPanelStoreState>()(
               isOpen: current.isOpen || current.surfaces.length === 0,
               activeSurfaceId: surface.id,
               surfaces: [surface],
+            };
+          }),
+        ),
+      openPlugin: (ref, pluginId, automatic = false) =>
+        set((state) => {
+          const update = automatic ? automaticUpdate : userAction;
+          return update(state, scopedThreadKey(ref), (current) =>
+            upsertSurface(current, {
+              id: `plugin:${pluginId}`,
+              kind: "plugin",
+              pluginId,
+            }),
+          );
+        }),
+      reconcilePluginSurfaces: (ref, enabledPluginIds) =>
+        set((state) =>
+          automaticUpdate(state, scopedThreadKey(ref), (current) => {
+            const validIds = new Set(enabledPluginIds);
+            const surfaces = current.surfaces.filter(
+              (surface) => surface.kind !== "plugin" || validIds.has(surface.pluginId),
+            );
+            if (surfaces.length === current.surfaces.length) return current;
+            const activeStillExists = surfaces.some(
+              (surface) => surface.id === current.activeSurfaceId,
+            );
+            return {
+              ...current,
+              isOpen: surfaces.length > 0 ? current.isOpen : false,
+              surfaces,
+              activeSurfaceId: activeStillExists
+                ? current.activeSurfaceId
+                : (surfaces.at(-1)?.id ?? null),
             };
           }),
         ),

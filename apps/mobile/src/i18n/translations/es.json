@@ -13592,5 +13592,68 @@
   "3f48a92617b7e6ce": "Fijados",
   "f505b62311ba6476": "Otros entornos",
   "3b4b7b3a42fdd919": ["Desfijar ", ["title"]],
-  "d026e4c5624bd14c": ["Fijar ", ["title"]]
+  "d026e4c5624bd14c": ["Fijar ", ["title"]],
+  "2ccfabfd4684b71f": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Plugins actualizados ", ["count"], " vez"],
+        "other": ["Plugins actualizados ", ["count"], " veces"]
+      }
+    ]
+  ],
+  "0ed7445f354a5b52": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Se intentó actualizar plugins ", ["count"], " vez"],
+        "other": ["Se intentó actualizar plugins ", ["count"], " veces"]
+      }
+    ]
+  ],
+  "eae3a3b25c324f87": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Bots actualizados ", ["count"], " vez"],
+        "other": ["Bots actualizados ", ["count"], " veces"]
+      }
+    ]
+  ],
+  "07a571e19438dad5": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Se intentó actualizar bots ", ["count"], " vez"],
+        "other": ["Se intentó actualizar bots ", ["count"], " veces"]
+      }
+    ]
+  ],
+  "458ee289eb1d062d": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Se inició ", ["count"], " hilo de bot"],
+        "other": ["Se iniciaron ", ["count"], " hilos de bot"]
+      }
+    ]
+  ],
+  "097764506ded94ed": [
+    [
+      "count",
+      "plural",
+      {
+        "one": ["Se intentó iniciar ", ["count"], " hilo de bot"],
+        "other": ["Se intentó iniciar ", ["count"], " hilos de bot"]
+      }
+    ]
+  ],
+  "350545d5318ec5f1": "Administrar un plugin de ventana",
+  "35394f8425412f7b": "Administrar un bot",
+  "5057b94b22da85a3": "Iniciar un hilo de bot"
 }

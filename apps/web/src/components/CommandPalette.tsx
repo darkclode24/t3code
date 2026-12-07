@@ -51,9 +51,12 @@ import {
   AuthOrchestrationOperateScope,
   AuthSourceControlWriteScope,
   AuthFilesystemReadScope,
+  type BotIcon,
+  type BotSummary,
   type DesktopWslState,
   type EnvironmentId,
   type FilesystemBrowseResult,
+  type PluginIcon,
   SourceControlProviderKind,
   PRIMARY_LOCAL_ENVIRONMENT_ID,
   type Project,
@@ -64,6 +67,7 @@ import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import { useLocation, useNavigate, useRouter } from "@tanstack/react-router";
 import {
   ArrowLeftIcon,
+  BotIcon as BotLucideIcon,
   BugIcon,
   ChartNoAxesColumnIcon,
   CheckIcon,
@@ -77,6 +81,7 @@ import {
   LinkIcon,
   MessageSquareIcon,
   PaletteIcon,
+  PuzzleIcon,
   RotateCcwIcon,
   SettingsIcon,
   MonitorIcon,
@@ -103,6 +108,7 @@ import {
 } from "react";
 import type { LegendListRef } from "@legendapp/list/react";
 import { useAtomValue } from "@effect/atom-react";
+import { AsyncResult, Atom } from "effect/reactivity";
 
 import { type DraftId, useComposerDraftStore } from "../composerDraftStore";
 import { isDesktopLocalConnectionTarget } from "../connection/desktopLocal";
@@ -129,6 +135,8 @@ import { filesystemEnvironment, useFilesystemReadAccess } from "../state/filesys
 import { projectEnvironment } from "../state/projects";
 import { useEnvironmentQuery } from "../state/query";
 import { serverEnvironment } from "../state/server";
+import { botEnvironment, botsEnvironmentIdsAtom } from "../state/bots";
+import { pluginEnvironment } from "../state/plugins";
 import { threadEnvironment } from "../state/threads";
 import { readEnvironmentScope, useEnvironmentScope } from "~/state/session";
 import { sourceControlEnvironment } from "../state/sourceControl";
@@ -196,6 +204,7 @@ import {
   isMacPlatform,
   isWindowsPlatform,
   newProjectId,
+  randomUUID,
 } from "../lib/utils";
 import { buildThreadRouteParams } from "../threadRoutes";
 import {
@@ -303,6 +312,62 @@ import { IssueGlyph } from "~/components/issue/issuePresentation";
 import { useThreadRouteTarget } from "../hooks/useThreadRouteTarget";
 import { threadRecentUse } from "@t3tools/shared/paletteSearch";
 import { SharedTooltipTrigger } from "./ui/shared-tooltip";
+import { BotIconGlyph } from "./bots/BotThreadBadge";
+import { PluginIconGlyph } from "./plugins/pluginIcons";
+import {
+  allLivePluginCatalogEntriesAtom,
+  livePluginsEnvironmentIdsAtom,
+  pluginInstanceKey,
+  useLivePluginsEnvironments,
+  usePluginLayoutStore,
+} from "./plugins/pluginLayoutStore";
+
+function renderBotIcon(icon: BotIcon): ReactNode {
+  return <BotIconGlyph icon={icon} className={ITEM_ICON_CLASS} />;
+}
+
+function renderPluginIcon(icon: PluginIcon): ReactNode {
+  return <PluginIconGlyph icon={icon} className={ITEM_ICON_CLASS} />;
+}
+
+const allBotCatalogEntriesAtom = Atom.make((get) => {
+  const capableIds = get(botsEnvironmentIdsAtom);
+  const entries: Array<{
+    readonly environmentId: EnvironmentId;
+    readonly bot: BotSummary;
+  }> = [];
+  for (const environmentId of capableIds) {
+    const result = get(botEnvironment.catalog({ environmentId, input: {} }));
+    const snapshot = AsyncResult.getOrElse(result, () => null);
+    if (snapshot === null) continue;
+    for (const bot of snapshot.bots) {
+      entries.push({ environmentId, bot });
+    }
+  }
+  return entries;
+}).pipe(Atom.withLabel("command-palette:all-bot-catalog-entries"));
+
+const botLaunchableEnvironmentIdsAtom = Atom.make((get) => {
+  const capableIds = get(botsEnvironmentIdsAtom);
+  const allowed = new Set<EnvironmentId>();
+  for (const environmentId of capableIds) {
+    if (get(botEnvironment.launch.permissionAtom(environmentId))) {
+      allowed.add(environmentId);
+    }
+  }
+  return allowed;
+}).pipe(Atom.withLabel("command-palette:bot-launchable-environments"));
+
+const livePluginMutableEnvironmentIdsAtom = Atom.make((get) => {
+  const capableIds = get(livePluginsEnvironmentIdsAtom);
+  const allowed = new Set<EnvironmentId>();
+  for (const environmentId of capableIds) {
+    if (get(pluginEnvironment.upsert.permissionAtom(environmentId))) {
+      allowed.add(environmentId);
+    }
+  }
+  return allowed;
+}).pipe(Atom.withLabel("command-palette:live-plugin-mutable-environments"));
 
 const EMPTY_BROWSE_ENTRIES: FilesystemBrowseResult["entries"] = [];
 const ADD_PROJECT_ENTRY_GROUP = "add-project";
@@ -460,6 +525,9 @@ function OpenCommandPaletteDialog(props: {
   const [workspaceFolder] = useState(() =>
     props.openIntent?.kind === "change-workspace-folder" ? props.openIntent.target : null,
   );
+  const [botLaunchTarget] = useState(() =>
+    props.openIntent?.kind === "new-thread-in" ? (props.openIntent.bot ?? null) : null,
+  );
   // Keyed by palette session: the intent and restored search only seed this
   // mount, and closing must not change what the closing palette shows.
   const [initialSearch] = useState(() => {
@@ -538,6 +606,18 @@ function OpenCommandPaletteDialog(props: {
   const refreshProviders = useAtomCommand(serverEnvironment.refreshProviders, {
     reportFailure: false,
   });
+  const launchBot = useAtomCommand(botEnvironment.launch, {
+    reportFailure: false,
+  });
+  const upsertPlugin = useAtomCommand(pluginEnvironment.upsert, {
+    reportFailure: false,
+  });
+  const botsEnvironmentIds = useAtomValue(botsEnvironmentIdsAtom);
+  const botCatalogEntries = useAtomValue(allBotCatalogEntriesAtom);
+  const botLaunchableEnvironmentIds = useAtomValue(botLaunchableEnvironmentIdsAtom);
+  const livePluginEnvironmentIds = useLivePluginsEnvironments();
+  const livePluginCatalogEntries = useAtomValue(allLivePluginCatalogEntriesAtom);
+  const livePluginMutableEnvironmentIds = useAtomValue(livePluginMutableEnvironmentIdsAtom);
   const desktopLocalBootstraps = useDesktopLocalBootstraps();
   const primaryEnvironmentId = usePrimaryEnvironmentId();
   const settingsSearchItems = useCommandPaletteSettingsItems(deferredQuery.trim().length > 0);
@@ -1035,8 +1115,43 @@ function OpenCommandPaletteDialog(props: {
         currentProjectId === null
           ? undefined
           : projectPickerEntries.find((entry) => entry.isPreferred);
+      const launchPickedBot = async (
+        target: NonNullable<typeof botLaunchTarget>,
+        projectId?: CommandPaletteProject["id"],
+      ) => {
+        const result = await launchBot({
+          environmentId: target.environmentId,
+          input: {
+            botId: target.botId,
+            launchRequestId: randomUUID(),
+            ...(projectId !== undefined ? { projectId } : {}),
+          },
+        });
+        if (result._tag === "Failure") {
+          const error = squashAtomCommandFailure(result);
+          toastManager.add(
+            stackedThreadToast({
+              type: "error",
+              title: gt`Failed to launch bot`,
+              description: thrownErrorMessage(error, m) ?? gt`An error occurred.`,
+            }),
+          );
+          return;
+        }
+        await navigate({
+          to: "/$environmentId/$threadId",
+          params: buildThreadRouteParams(
+            scopeThreadRef(target.environmentId, result.value.threadId),
+          ),
+        });
+      };
+      const eligibleProjects = pickerProjects.filter(
+        (project) =>
+          !isScratch(project) &&
+          (botLaunchTarget === null || project.environmentId === botLaunchTarget.environmentId),
+      );
       const projectItems = buildNewThreadInProjectItems({
-        projects: pickerProjects.filter((project) => !isScratch(project)),
+        projects: eligibleProjects,
         currentProjectKey: currentEntry
           ? `${currentEntry.targetProject.environmentId}:${currentEntry.targetProject.id}`
           : null,
@@ -1044,6 +1159,10 @@ function OpenCommandPaletteDialog(props: {
         locationByEnvironmentId: projectEnvironmentLocationById,
         pin: projectPin,
         runProject: async (project) => {
+          if (botLaunchTarget !== null) {
+            await launchPickedBot(botLaunchTarget, project.id);
+            return;
+          }
           const group = projectGroupByTargetKey.get(`${project.environmentId}:${project.id}`);
           const contextualProjectIsEligible =
             contextualProjectRef !== null &&
@@ -1060,7 +1179,7 @@ function OpenCommandPaletteDialog(props: {
           );
         },
       });
-      if (scratchTargetEnvironmentId === null) return projectItems;
+      if (botLaunchTarget === null && scratchTargetEnvironmentId === null) return projectItems;
 
       const noProjectIndex = newThreadNoProjectIndex(
         projectPickerEntries.map(({ group, targetProject, isPreferred }) => ({
@@ -1080,8 +1199,19 @@ function OpenCommandPaletteDialog(props: {
           searchTerms: ["no project", "without project", "none"],
           title: gt`No project`,
           icon: <MessageSquareDashedIcon className={ITEM_ICON_CLASS} />,
-          shortcutCommand: "chat.newWithoutProject" as const,
-          run: () => startScratchThread(scratchTargetEnvironmentId),
+          ...(botLaunchTarget === null
+            ? { shortcutCommand: "chat.newWithoutProject" as const }
+            : {}),
+          run: () => {
+            if (botLaunchTarget !== null) {
+              const scratchProject = pickerProjects.find(
+                (project) =>
+                  project.environmentId === botLaunchTarget.environmentId && isScratch(project),
+              );
+              return launchPickedBot(botLaunchTarget, scratchProject?.id);
+            }
+            return startScratchThread(scratchTargetEnvironmentId!);
+          },
         },
         ...projectItems.slice(noProjectIndex),
       ];
@@ -1925,6 +2055,200 @@ function OpenCommandPaletteDialog(props: {
         await navigate({ to: "/workflows" });
       },
     });
+  }
+
+  const hasBotsEnvironment =
+    botsEnvironmentIds.length > 0 ||
+    environments.some(
+      (environment) => environment.serverConfig?.environment.capabilities.bots === true,
+    );
+  const multiBotsEnvironment = botsEnvironmentIds.length > 1;
+  for (const { environmentId, bot } of botCatalogEntries) {
+    const environmentLabel = environmentLabelById.get(environmentId) ?? environmentId;
+    const botDescription = multiBotsEnvironment
+      ? bot.description
+        ? `${bot.description} · ${environmentLabel}`
+        : environmentLabel
+      : bot.description;
+    const canLaunchBot = botLaunchableEnvironmentIds.has(environmentId);
+    actionItems.push({
+      kind: "action",
+      value: `action:bot:launch:${environmentId}:${bot.id}`,
+      searchTerms: [
+        "bot",
+        "launch",
+        "start",
+        bot.name,
+        bot.id,
+        bot.description,
+        ...(multiBotsEnvironment ? [environmentLabel] : []),
+      ].filter(Boolean),
+      title: gt`Launch ${{ name: bot.name }}`,
+      ...(botDescription ? { description: botDescription } : {}),
+      icon: renderBotIcon(bot.icon),
+      disabled: !canLaunchBot,
+      run: async () => {
+        dispatchCommandPalette({
+          _tag: "OpenNewThreadIn",
+          bot: {
+            environmentId,
+            botId: bot.id,
+            botName: bot.name,
+          },
+        });
+      },
+    });
+  }
+
+  if (hasBotsEnvironment) {
+    actionItems.push({
+      kind: "action",
+      value: "action:bot:create",
+      searchTerms: ["create", "new", "bot", "create new bot", "assistant"],
+      title: gt`Create new bot`,
+      icon: <BotLucideIcon className={ITEM_ICON_CLASS} />,
+      run: async () => {
+        window.dispatchEvent(new CustomEvent("t3:create-bot"));
+      },
+    });
+  }
+
+  const hasLivePluginsEnvironment =
+    livePluginEnvironmentIds.length > 0 ||
+    environments.some(
+      (environment) => environment.serverConfig?.environment.capabilities.livePlugins === true,
+    );
+  if (hasLivePluginsEnvironment) {
+    actionItems.push({
+      kind: "action",
+      value: "action:plugins-settings",
+      searchTerms: ["plugins", "plugin", "settings", "live plugins", "extensions"],
+      title: gt`Open Plugins settings`,
+      icon: <PuzzleIcon className={ITEM_ICON_CLASS} />,
+      run: async () => {
+        await navigate({ to: "/settings/plugins" as never });
+      },
+    });
+  }
+
+  const multiLivePluginsEnvironment = livePluginEnvironmentIds.length > 1;
+  for (const {
+    environmentId,
+    environmentLabel: entryEnvLabel,
+    plugin,
+  } of livePluginCatalogEntries) {
+    const pluginIconNode = renderPluginIcon(plugin.manifest.icon);
+    const environmentLabel = environmentLabelById.get(environmentId) ?? entryEnvLabel;
+    const pluginName = plugin.manifest.name;
+    const pluginKey = pluginInstanceKey(environmentId, plugin.manifest.id);
+    const pluginDescription = multiLivePluginsEnvironment
+      ? plugin.manifest.description
+        ? `${plugin.manifest.description} · ${environmentLabel}`
+        : environmentLabel
+      : plugin.manifest.description;
+    const canMutatePlugin = livePluginMutableEnvironmentIds.has(environmentId);
+
+    if (plugin.manifest.enabled) {
+      const activeThreadRefForEnv =
+        activeThread && activeThread.environmentId === environmentId
+          ? scopeThreadRef(activeThread.environmentId, activeThread.id)
+          : null;
+      const canOpenPlugin =
+        plugin.manifest.placement !== "right-panel" || activeThreadRefForEnv !== null;
+      actionItems.push({
+        kind: "action",
+        value: `action:plugin:open:${environmentId}:${plugin.manifest.id}`,
+        searchTerms: [
+          "plugin",
+          "open",
+          "focus",
+          pluginName,
+          plugin.manifest.id,
+          plugin.manifest.placement,
+          plugin.manifest.description,
+          ...(multiLivePluginsEnvironment ? [environmentLabel] : []),
+        ].filter(Boolean),
+        title: gt`Open ${{ name: pluginName }}`,
+        ...(pluginDescription ? { description: pluginDescription } : {}),
+        icon: pluginIconNode,
+        disabled: !canOpenPlugin,
+        run: async () => {
+          switch (plugin.manifest.placement) {
+            case "sidebar":
+              await navigate({
+                to: "/plugins/$environmentId/$pluginId" as never,
+                params: {
+                  environmentId,
+                  pluginId: plugin.manifest.id,
+                } as never,
+              });
+              return;
+            case "right-panel":
+              if (activeThreadRefForEnv === null) return;
+              useRightPanelStore.getState().openPlugin(activeThreadRefForEnv, plugin.manifest.id);
+              return;
+            case "status-bar":
+              usePluginLayoutStore.getState().setStatusPopoverOpenKey(pluginKey, null);
+              return;
+            case "floating": {
+              const layoutStore = usePluginLayoutStore.getState();
+              layoutStore.setFloatingCollapsed(pluginKey, false, plugin.manifest.defaultSize);
+              layoutStore.bringFloatingToFront(pluginKey, plugin.manifest.defaultSize);
+              return;
+            }
+          }
+        },
+      });
+    }
+
+    if (canMutatePlugin) {
+      const nextEnabled = !plugin.manifest.enabled;
+      actionItems.push({
+        kind: "action",
+        value: `action:plugin:toggle:${environmentId}:${plugin.manifest.id}`,
+        searchTerms: [
+          "plugin",
+          nextEnabled ? "enable" : "disable",
+          "toggle",
+          pluginName,
+          plugin.manifest.id,
+          plugin.manifest.description,
+          ...(multiLivePluginsEnvironment ? [environmentLabel] : []),
+        ].filter(Boolean),
+        title: nextEnabled
+          ? gt`Enable ${{ name: pluginName }}`
+          : gt`Disable ${{ name: pluginName }}`,
+        ...(pluginDescription ? { description: pluginDescription } : {}),
+        icon: pluginIconNode,
+        checked: plugin.manifest.enabled,
+        run: async () => {
+          const result = await upsertPlugin({
+            environmentId,
+            input: {
+              id: plugin.manifest.id,
+              enabled: nextEnabled,
+            },
+          });
+          if (result._tag === "Failure") {
+            const error = squashAtomCommandFailure(result);
+            toastManager.add(
+              stackedThreadToast({
+                type: "error",
+                title: nextEnabled ? gt`Failed to enable plugin` : gt`Failed to disable plugin`,
+                description: thrownErrorMessage(error, m) ?? gt`An error occurred.`,
+              }),
+            );
+            return;
+          }
+          if (!nextEnabled) {
+            const layoutStore = usePluginLayoutStore.getState();
+            if (layoutStore.statusPopoverOpenKey === pluginKey) {
+              layoutStore.setStatusPopoverOpenKey(null);
+            }
+          }
+        },
+      });
+    }
   }
 
   actionItems.push({
