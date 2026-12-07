@@ -10,6 +10,9 @@ import {
 import { selectThreadPanelOpen, useRightPanelStore } from "../../rightPanelStore";
 import { observeResize } from "../../lib/observeResize";
 import type { ScopedThreadRef } from "@t3tools/contracts";
+import { useOptionalSidebarVisibility } from "../ui/sidebar";
+import { usePluginLayoutStore } from "../plugins/pluginLayoutStore";
+import { THREAD_DETAILS_CARD_GAP } from "./threadDetailsCardLayout";
 
 function panelWidthTransitions(element: HTMLElement) {
   const panels = element
@@ -173,6 +176,64 @@ export function ChatCanvas({
     detailsCardPlacement: model.detailsCardPlacement,
   };
   const { layout } = context;
+  const isSidebarVisible = useOptionalSidebarVisibility();
+  const leftGutterChatLeft = layout.chat.left;
+  const preferredCardWidth = model.preferredDetailsCard?.width ?? null;
+  const preferredCardInset = model.preferredDetailsCard?.right ?? THREAD_DETAILS_CARD_GAP;
+  const preferredCardTop = model.preferredDetailsCard?.y ?? THREAD_DETAILS_CARD_GAP;
+  const measuredDetailsCardWidth = measurements.detailsCardWidth;
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- reports the left widget column geometry when the main sidebar is hidden
+  useLayoutEffect(() => {
+    const element = elementRef.current;
+    if (isSidebarVisible || !element) {
+      usePluginLayoutStore.getState().setLeftColumnAnchor(null);
+      return;
+    }
+    const syncLeftAnchor = () => {
+      const rect = element.getBoundingClientRect();
+      if (rect.width <= 0) return;
+      const availableLeftWidth = Math.floor(
+        leftGutterChatLeft - preferredCardInset - THREAD_DETAILS_CARD_GAP,
+      );
+      if (availableLeftWidth < 220) {
+        usePluginLayoutStore.getState().setLeftColumnAnchor(null);
+        return;
+      }
+      const targetWidth =
+        preferredCardWidth ??
+        Math.round(measuredDetailsCardWidth > 0 ? measuredDetailsCardWidth : 280);
+      const width = Math.max(220, Math.min(targetWidth, availableLeftWidth));
+      const left = Math.round(rect.left + preferredCardInset);
+      const columnTop = Math.round(rect.top + preferredCardTop);
+      const columnBottom = Math.round(rect.bottom - THREAD_DETAILS_CARD_GAP);
+      usePluginLayoutStore.getState().setLeftColumnAnchor({
+        left,
+        width,
+        columnTop,
+        startY: columnTop,
+        columnBottom,
+      });
+    };
+    syncLeftAnchor();
+    const stopResize = observeResize(element, syncLeftAnchor);
+    element.addEventListener("transitionend", syncLeftAnchor);
+    window.addEventListener("resize", syncLeftAnchor);
+    return () => {
+      stopResize();
+      element.removeEventListener("transitionend", syncLeftAnchor);
+      window.removeEventListener("resize", syncLeftAnchor);
+      usePluginLayoutStore.getState().setLeftColumnAnchor(null);
+    };
+  }, [
+    isSidebarVisible,
+    leftGutterChatLeft,
+    measuredDetailsCardWidth,
+    preferredCardInset,
+    preferredCardTop,
+    preferredCardWidth,
+  ]);
+
   const frame = layout.overlapsChat ? layout.frame : null;
   const height = model.container.height;
   // A floating preview over the lower half of the chat covers the timeline's last rows.

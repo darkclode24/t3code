@@ -9278,8 +9278,6 @@
     " verschoben."
   ],
   "e7c2830813bc3f5d": "Zurück in die Seitenleiste verschieben",
-  "4e18a6742a435267": "Pomodoro-Starter konnte nicht zurückgesetzt werden",
-  "757ed74c2c51f0a7": "Pomodoro-Starter zurückgesetzt",
   "0769b2f7dfa818cc": "Plugin-Warnungen",
   "63a6c414c6e933c8": "Plugin konnte nicht aktualisiert werden",
   "482bdc59c9444a5c": "Plugin konnte nicht verschoben werden",
@@ -9316,11 +9314,10 @@
     " nicht unterstützt"
   ],
   "3ca071878ac249cb": "Aktualisieren Sie T3 Code in dieser Umgebung oder wählen Sie eine andere Umgebung, um Live-Fenster-Plugins zu verwalten.",
-  "780b271bbe17b606": "Pomodoro-Starter zurücksetzen",
   "582e155f909e9bc4": "Plugins werden geladen…",
   "3f70ee25d093550e": "Plugins konnten nicht geladen werden",
   "c4d804f8b70559a9": "Keine Plugins installiert",
-  "97f268a0aec11e02": "Bitten Sie einen Agenten, ein Plugin zu erstellen, oder setzen Sie den Pomodoro-Starter zurück, um zu beginnen.",
+  "fddc150170126fbd": "Ask an agent to build a plugin to get started.",
   "579821fa4540c5e1": "Einige Plugin-Dateien in dieser Umgebung haben die Validierung nicht bestanden und wurden übersprungen. Die Dateien auf der Festplatte blieben unverändert.",
   "4d8b6c21ef2d02c6": "Fehler",
   "a1cb2b4bdec3405f": [

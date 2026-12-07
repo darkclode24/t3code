@@ -10154,8 +10154,6 @@
     "."
   ],
   "e7c2830813bc3f5d": "Przenieś z powrotem na pasek boczny",
-  "4e18a6742a435267": "Nie udało się zresetować szablonu Pomodoro",
-  "757ed74c2c51f0a7": "Zresetowano szablon Pomodoro",
   "0769b2f7dfa818cc": "Ostrzeżenia wtyczek",
   "63a6c414c6e933c8": "Nie udało się zaktualizować wtyczki",
   "482bdc59c9444a5c": "Nie udało się przenieść wtyczki",
@@ -10191,11 +10189,10 @@
     }
   ],
   "3ca071878ac249cb": "Zaktualizuj T3 Code w tym środowisku lub wybierz inne środowisko, aby zarządzać wtyczkami okien na żywo.",
-  "780b271bbe17b606": "Resetuj szablon Pomodoro",
   "582e155f909e9bc4": "Ładowanie wtyczek…",
   "3f70ee25d093550e": "Nie udało się wczytać wtyczek",
   "c4d804f8b70559a9": "Brak zainstalowanych wtyczek",
-  "97f268a0aec11e02": "Poproś agenta o utworzenie wtyczki lub zresetuj szablon Pomodoro, aby rozpocząć.",
+  "fddc150170126fbd": "Ask an agent to build a plugin to get started.",
   "579821fa4540c5e1": "Niektóre pliki wtyczek w tym środowisku nie przeszły walidacji i zostały pominięte. Pliki na dysku pozostały nietknięte.",
   "4d8b6c21ef2d02c6": "Błąd",
   "a1cb2b4bdec3405f": [

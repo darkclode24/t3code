@@ -9144,8 +9144,6 @@
     "."
   ],
   "e7c2830813bc3f5d": "Flytta tillbaka till sidopanelen",
-  "4e18a6742a435267": "Kunde inte återställa Pomodoro-startmallen",
-  "757ed74c2c51f0a7": "Pomodoro-startmallen återställd",
   "0769b2f7dfa818cc": "Varningar för insticksprogram",
   "63a6c414c6e933c8": "Kunde inte uppdatera insticksprogrammet",
   "482bdc59c9444a5c": "Kunde inte flytta insticksprogrammet",
@@ -9181,11 +9179,10 @@
     }
   ],
   "3ca071878ac249cb": "Uppdatera T3 Code i den här miljön eller välj en annan miljö för att hantera live-fönsterinsticksprogram.",
-  "780b271bbe17b606": "Återställ Pomodoro-startmall",
   "582e155f909e9bc4": "Läser in insticksprogram…",
   "3f70ee25d093550e": "Kunde inte läsa in insticksprogram",
   "c4d804f8b70559a9": "Inga insticksprogram installerade",
-  "97f268a0aec11e02": "Be en agent skapa ett insticksprogram eller återställ Pomodoro-startmallen för att komma igång.",
+  "fddc150170126fbd": "Ask an agent to build a plugin to get started.",
   "579821fa4540c5e1": "Vissa insticksfiler i den här miljön klarade inte valideringen och hoppades över. Filerna på disken lämnades orörda.",
   "4d8b6c21ef2d02c6": "Fel",
   "a1cb2b4bdec3405f": [

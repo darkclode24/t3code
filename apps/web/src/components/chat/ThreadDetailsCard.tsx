@@ -19,7 +19,7 @@ import {
 } from "./threadDetailsCardLayout";
 import { observeResize } from "../../lib/observeResize";
 import { requestWorkspaceFocus } from "../../lib/workspaceFocus";
-import { dispatchDockWheel, usePluginLayoutStore } from "../plugins/pluginLayoutStore";
+import { usePluginLayoutStore } from "../plugins/pluginLayoutStore";
 
 export function ThreadDetailsCard({
   threadRef,
@@ -247,29 +247,6 @@ export function ThreadDetailsCard({
             top: placement.y,
             width: placement.width,
             maxHeight: height,
-          }}
-          onWheel={(event) => {
-            if (event.deltaY === 0) return;
-            const targetViewport =
-              event.target instanceof Element
-                ? event.target.closest<HTMLElement>('[data-slot="scroll-area-viewport"]')
-                : null;
-            const viewport =
-              targetViewport && event.currentTarget.contains(targetViewport)
-                ? targetViewport
-                : event.currentTarget.querySelector<HTMLElement>(
-                    '[data-slot="scroll-area-viewport"]',
-                  );
-            if (viewport !== null && viewport.scrollHeight > viewport.clientHeight + 1) {
-              const canScrollUp = event.deltaY < 0 && viewport.scrollTop > 0;
-              const canScrollDown =
-                event.deltaY > 0 &&
-                viewport.scrollTop + viewport.clientHeight < viewport.scrollHeight - 1;
-              if (canScrollUp || canScrollDown) return;
-            }
-            if (dispatchDockWheel(event.deltaY, event.deltaMode)) {
-              event.preventDefault();
-            }
           }}
           data-density={density}
           data-thread-details-panel="inline"

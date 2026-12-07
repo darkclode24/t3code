@@ -18,10 +18,10 @@ import { toastManager } from "../ui/toast";
 import { PluginIconGlyph } from "./pluginIcons";
 import { PluginHostActionsMenu } from "./PluginHostActionsMenu";
 import {
+  type DockSide,
+  type FloatingColumnAnchor,
   type FloatingPluginLayout,
-  type FloatingRightColumnAnchor,
   pluginInstanceKey,
-  registerDockWheelHandler,
   usePluginLayoutStore,
 } from "./pluginLayoutStore";
 import { PluginSandboxFrame } from "./PluginSandboxFrame";
@@ -36,7 +36,6 @@ const DOCK_GAP_PX = 12;
 const SNAP_DISTANCE_PX = 64;
 const MIN_DOCKED_BODY_HEIGHT = 160;
 const MAX_DOCKED_BODY_HEIGHT = 800;
-const SCROLLBAR_MIN_THUMB_PX = 28;
 
 interface DragSession {
   readonly pointerId: number;
@@ -56,6 +55,7 @@ interface ResizeSession {
 
 interface DockedWidgetSlot {
   readonly key: string;
+  readonly side: DockSide;
   readonly x: number;
   readonly y: number;
   readonly width: number;
@@ -66,6 +66,7 @@ interface DockedWidgetSlot {
 interface ActiveDragPreview {
   readonly key: string;
   readonly fromDocked: boolean;
+  readonly fromSide: DockSide | null;
   readonly x: number;
   readonly y: number;
   readonly width: number;
@@ -77,25 +78,15 @@ interface ActiveResizePreview {
   readonly height: number;
 }
 
-interface ScrollbarDragSession {
-  readonly pointerId: number;
-  readonly startClientY: number;
-  readonly originScrollTop: number;
-}
-
 interface SnapTarget {
+  readonly side: DockSide;
+  readonly anchor: FloatingColumnAnchor;
   readonly insertIndex: number;
   readonly lineY: number;
 }
 
 function clampDockedBodyHeight(height: number): number {
   return Math.round(Math.min(MAX_DOCKED_BODY_HEIGHT, Math.max(MIN_DOCKED_BODY_HEIGHT, height)));
-}
-
-function normalizeWheelDeltaY(deltaY: number, deltaMode: number, pageHeight: number): number {
-  if (deltaMode === 1) return deltaY * 16;
-  if (deltaMode === 2) return deltaY * Math.max(1, pageHeight);
-  return deltaY;
 }
 
 function clampWidgetRect(options: {
@@ -132,12 +123,21 @@ function prefersDockedLayout(saved: FloatingPluginLayout | undefined): boolean {
   return saved?.x === undefined && saved?.y === undefined;
 }
 
-function isWidgetDocked(
+function resolveEffectiveDockSide(
   saved: FloatingPluginLayout | undefined,
-  anchor: FloatingRightColumnAnchor | null,
-): boolean {
-  if (anchor === null) return false;
-  return prefersDockedLayout(saved);
+  leftColumnAnchor: FloatingColumnAnchor | null,
+  rightColumnAnchor: FloatingColumnAnchor | null,
+): DockSide | null {
+  if (!prefersDockedLayout(saved)) return null;
+  const preferred: DockSide = saved?.dockSide ?? "right";
+  if (preferred === "left") {
+    if (leftColumnAnchor !== null) return "left";
+    if (rightColumnAnchor !== null) return "right";
+    return null;
+  }
+  if (rightColumnAnchor !== null) return "right";
+  if (leftColumnAnchor !== null) return "left";
+  return null;
 }
 
 function resolveDefaultLayout(
@@ -156,7 +156,8 @@ function resolveDefaultLayout(
       height: dockedSlot.height,
       collapsed: saved?.collapsed ?? false,
       zOrder: saved?.zOrder ?? 1,
-      docked: true,
+      docked: true as const,
+      dockSide: dockedSlot.side,
     };
   }
   const baseWidth = saved?.width ?? plugin.manifest.defaultSize?.width ?? 280;
@@ -179,15 +180,16 @@ function resolveDefaultLayout(
     ...clamped,
     collapsed: saved?.collapsed ?? false,
     zOrder: saved?.zOrder ?? 1,
-    docked: false,
+    docked: false as const,
+    dockSide: null,
   };
 }
 
-function computeSnapTarget(
-  anchor: FloatingRightColumnAnchor | null,
+function computeSnapTargetForColumn(
+  side: DockSide,
+  anchor: FloatingColumnAnchor | null,
   dockedSlots: ReadonlyArray<DockedWidgetSlot>,
   drag: ActiveDragPreview | null,
-  effectiveScrollTop: number,
 ): SnapTarget | null {
   if (anchor === null || drag === null) return null;
   const horizontalDelta = Math.abs(drag.x - anchor.left);
@@ -206,8 +208,7 @@ function computeSnapTarget(
   const dragCenterY = drag.y + drag.outerHeight / 2;
   let insertIndex = 0;
   for (const slot of otherSlots) {
-    const slotVisibleY = slot.y - effectiveScrollTop;
-    if (dragCenterY > slotVisibleY + slot.outerHeight / 2) {
+    if (dragCenterY > slot.y + slot.outerHeight / 2) {
       insertIndex += 1;
     }
   }
@@ -215,21 +216,76 @@ function computeSnapTarget(
   let lineY = anchor.startY;
   if (otherSlots.length > 0) {
     if (insertIndex === 0) {
-      lineY = otherSlots[0]!.y - effectiveScrollTop - DOCK_GAP_PX / 2;
+      lineY = otherSlots[0]!.y - DOCK_GAP_PX / 2;
     } else if (insertIndex >= otherSlots.length) {
       const last = otherSlots[otherSlots.length - 1]!;
-      lineY = last.y - effectiveScrollTop + last.outerHeight + DOCK_GAP_PX / 2;
+      lineY = last.y + last.outerHeight + DOCK_GAP_PX / 2;
     } else {
       const prev = otherSlots[insertIndex - 1]!;
       const next = otherSlots[insertIndex]!;
-      lineY = Math.round(
-        (prev.y - effectiveScrollTop + prev.outerHeight + (next.y - effectiveScrollTop)) / 2,
-      );
+      lineY = Math.round((prev.y + prev.outerHeight + next.y) / 2);
     }
   }
   lineY = Math.min(anchor.columnBottom, Math.max(anchor.startY, lineY));
 
-  return { insertIndex, lineY };
+  return { side, anchor, insertIndex, lineY };
+}
+
+function computeSnapTarget(
+  leftAnchor: FloatingColumnAnchor | null,
+  leftSlots: ReadonlyArray<DockedWidgetSlot>,
+  rightAnchor: FloatingColumnAnchor | null,
+  rightSlots: ReadonlyArray<DockedWidgetSlot>,
+  drag: ActiveDragPreview | null,
+): SnapTarget | null {
+  if (drag === null) return null;
+  const leftTarget = computeSnapTargetForColumn("left", leftAnchor, leftSlots, drag);
+  const rightTarget = computeSnapTargetForColumn("right", rightAnchor, rightSlots, drag);
+  if (leftTarget !== null && rightTarget !== null) {
+    const dragCenterX = drag.x + drag.width / 2;
+    const leftDist = Math.abs(dragCenterX - (leftTarget.anchor.left + leftTarget.anchor.width / 2));
+    const rightDist = Math.abs(
+      dragCenterX - (rightTarget.anchor.left + rightTarget.anchor.width / 2),
+    );
+    return leftDist <= rightDist ? leftTarget : rightTarget;
+  }
+  return leftTarget ?? rightTarget;
+}
+
+function buildDockedSlotsForColumn(options: {
+  readonly side: DockSide;
+  readonly anchor: FloatingColumnAnchor | null;
+  readonly entries: ReadonlyArray<{ readonly plugin: PluginSummary; readonly key: string }>;
+  readonly floatingByKey: Readonly<Record<string, FloatingPluginLayout>>;
+  readonly activeResize: ActiveResizePreview | null;
+}): Array<DockedWidgetSlot> {
+  if (options.anchor === null) return [];
+  const slots: Array<DockedWidgetSlot> = [];
+  let cursorY = options.anchor.startY;
+  for (const entry of options.entries) {
+    const saved = options.floatingByKey[entry.key];
+    const rawHeight =
+      options.activeResize?.key === entry.key
+        ? options.activeResize.height
+        : (saved?.height ?? entry.plugin.manifest.defaultSize?.height ?? 220);
+    const remainingHeight = options.anchor.columnBottom - cursorY - WIDGET_HEADER_HEIGHT;
+    const boundedHeight =
+      remainingHeight > 0 ? Math.min(rawHeight, remainingHeight) : MIN_DOCKED_BODY_HEIGHT;
+    const bodyHeight = clampDockedBodyHeight(boundedHeight);
+    const collapsed = saved?.collapsed ?? false;
+    const outerHeight = collapsed ? WIDGET_HEADER_HEIGHT : bodyHeight + WIDGET_HEADER_HEIGHT;
+    slots.push({
+      key: entry.key,
+      side: options.side,
+      x: options.anchor.left,
+      y: cursorY,
+      width: options.anchor.width,
+      height: bodyHeight,
+      outerHeight,
+    });
+    cursorY += outerHeight + DOCK_GAP_PX;
+  }
+  return slots;
 }
 
 function FloatingWidgetCard(props: {
@@ -238,16 +294,17 @@ function FloatingWidgetCard(props: {
   readonly index: number;
   readonly viewport: { readonly width: number; readonly height: number };
   readonly minY: number;
-  readonly rightColumnAnchor: FloatingRightColumnAnchor | null;
+  readonly leftColumnAnchor: FloatingColumnAnchor | null;
+  readonly rightColumnAnchor: FloatingColumnAnchor | null;
   readonly dockedSlot: DockedWidgetSlot | undefined;
-  readonly dockedSlots: ReadonlyArray<DockedWidgetSlot>;
-  readonly orderedDockedKeys: ReadonlyArray<string>;
-  readonly effectiveScrollTop: number;
+  readonly leftDockedSlots: ReadonlyArray<DockedWidgetSlot>;
+  readonly rightDockedSlots: ReadonlyArray<DockedWidgetSlot>;
+  readonly orderedLeftDockedKeys: ReadonlyArray<string>;
+  readonly orderedRightDockedKeys: ReadonlyArray<string>;
   readonly suppressDockTransition: boolean;
   readonly topZOrder: number;
   readonly onDragPreviewChange: (preview: ActiveDragPreview | null) => void;
   readonly onResizePreviewChange: (preview: ActiveResizePreview | null) => void;
-  readonly onDockWheel: (deltaY: number, deltaMode: number) => boolean;
 }) {
   const gt = useGT();
   const key = pluginInstanceKey(props.environmentId, props.plugin.manifest.id);
@@ -261,8 +318,9 @@ function FloatingWidgetCard(props: {
   const canMutate = useAtomValue(pluginEnvironment.upsert.permissionAtom(props.environmentId));
   const upsertPlugin = useAtomCommand(pluginEnvironment.upsert, { reportFailure: false });
 
+  const hasAnyColumnAnchor = props.rightColumnAnchor !== null || props.leftColumnAnchor !== null;
   const wantsDocked = prefersDockedLayout(savedLayout);
-  const autoHiddenByDetailsCard = wantsDocked && props.rightColumnAnchor === null;
+  const autoHiddenByDetailsCard = wantsDocked && !hasAnyColumnAnchor;
 
   const resolved = resolveDefaultLayout(
     savedLayout,
@@ -284,7 +342,6 @@ function FloatingWidgetCard(props: {
   const resizeSessionRef = useRef<ResizeSession | null>(null);
 
   const isDragging = dragOffset !== null;
-  const visibleDockedY = resolved.y - props.effectiveScrollTop;
   const activeRect = resolved.docked
     ? {
         x: isDragging
@@ -302,10 +359,10 @@ function FloatingWidgetCard(props: {
                   props.minY,
                   props.viewport.height - WIDGET_HEADER_HEIGHT - VIEWPORT_MARGIN,
                 ),
-                Math.max(props.minY, visibleDockedY + (dragOffset?.dy ?? 0)),
+                Math.max(props.minY, resolved.y + (dragOffset?.dy ?? 0)),
               ),
             )
-          : visibleDockedY,
+          : resolved.y,
         width: resolved.width,
         height: resolved.height,
       }
@@ -333,26 +390,31 @@ function FloatingWidgetCard(props: {
     const rawX = session.originX + dx;
     const rawY = session.originY + dy;
     const snap = computeSnapTarget(
+      props.leftColumnAnchor,
+      props.leftDockedSlots,
       props.rightColumnAnchor,
-      props.dockedSlots,
+      props.rightDockedSlots,
       {
         key,
         fromDocked: resolved.docked,
+        fromSide: resolved.dockSide,
         x: rawX,
         y: rawY,
         width: resolved.width,
         outerHeight,
       },
-      props.effectiveScrollTop,
     );
 
     if (snap !== null) {
-      if (resolved.docked) {
-        reorderDocked(props.orderedDockedKeys, key, snap.insertIndex);
+      const targetOrderedKeys =
+        snap.side === "left" ? props.orderedLeftDockedKeys : props.orderedRightDockedKeys;
+      if (resolved.docked && resolved.dockSide === snap.side) {
+        reorderDocked(targetOrderedKeys, key, snap.insertIndex);
       } else {
         setDocked(key, true, {
+          dockSide: snap.side,
           insertIndex: snap.insertIndex,
-          orderedDockedKeys: props.orderedDockedKeys,
+          orderedDockedKeys: targetOrderedKeys,
           defaultSize: props.plugin.manifest.defaultSize,
         });
       }
@@ -428,12 +490,6 @@ function FloatingWidgetCard(props: {
     return () => window.removeEventListener("blur", cancelSessions);
   }, [cancelSessions, isInteracting]);
 
-  const handleCardHostWheel = useStableCallback((deltaY: number, deltaMode: number) => {
-    if (resolved.docked && !autoHiddenByDetailsCard) {
-      props.onDockWheel(deltaY, deltaMode);
-    }
-  });
-
   const handleCloseWidget = async () => {
     const res = await upsertPlugin({
       environmentId: props.environmentId,
@@ -453,26 +509,15 @@ function FloatingWidgetCard(props: {
   };
 
   const isHiddenByDetailsCard = autoHiddenByDetailsCard;
-  const dockAnchor =
-    !isHiddenByDetailsCard && resolved.docked && !isDragging ? props.rightColumnAnchor : null;
-  const isClippedOut =
-    dockAnchor !== null &&
-    (activeRect.y + outerHeight <= dockAnchor.startY || activeRect.y >= dockAnchor.columnBottom);
-  const topClip = dockAnchor !== null ? Math.max(0, dockAnchor.startY - activeRect.y) : 0;
-  const bottomClip =
-    dockAnchor !== null ? Math.max(0, activeRect.y + outerHeight - dockAnchor.columnBottom) : 0;
-  const clipPath =
-    !isClippedOut && (topClip > 0 || bottomClip > 0)
-      ? `inset(${topClip}px 0px ${bottomClip}px 0px round 16px)`
-      : undefined;
 
   return (
     <section
       aria-label={props.plugin.manifest.name}
-      aria-hidden={isHiddenByDetailsCard || isClippedOut || undefined}
-      inert={isHiddenByDetailsCard || isClippedOut || undefined}
+      aria-hidden={isHiddenByDetailsCard || undefined}
+      inert={isHiddenByDetailsCard || undefined}
       data-plugin-floating-card={props.plugin.manifest.id}
       data-plugin-docked={resolved.docked ? "true" : "false"}
+      data-plugin-dock-side={resolved.docked ? resolved.dockSide : undefined}
       data-plugin-hidden={isHiddenByDetailsCard ? "true" : "false"}
       style={
         isHiddenByDetailsCard
@@ -482,31 +527,21 @@ function FloatingWidgetCard(props: {
               top: activeRect.y,
               width: activeRect.width,
               zIndex: isDragging ? props.topZOrder + 10 : resolved.zOrder,
-              ...(clipPath ? { clipPath } : {}),
             }
       }
       onPointerDown={() => {
-        if (!isHiddenByDetailsCard && !isClippedOut) {
+        if (!isHiddenByDetailsCard) {
           bringToFront(key, props.plugin.manifest.defaultSize);
-        }
-      }}
-      onWheel={(event) => {
-        if (!resolved.docked || isHiddenByDetailsCard) return;
-        if (props.onDockWheel(event.deltaY, event.deltaMode)) {
-          event.preventDefault();
         }
       }}
       className={cn(
         "fixed flex flex-col overflow-hidden",
-        isHiddenByDetailsCard || isClippedOut
-          ? "pointer-events-none invisible"
-          : "pointer-events-auto",
+        isHiddenByDetailsCard ? "pointer-events-none invisible" : "pointer-events-auto",
         !isHiddenByDetailsCard &&
           (resolved.docked
             ? "dropdown-glass isolate contain-paint rounded-2xl"
             : "dropdown-glass isolate contain-paint rounded-xl shadow-lg"),
         !isHiddenByDetailsCard &&
-          !isClippedOut &&
           resolved.docked &&
           !isInteracting &&
           !props.suppressDockTransition &&
@@ -531,21 +566,21 @@ function FloatingWidgetCard(props: {
           } catch {
             // Synthetic pointer events have no active pointer to capture.
           }
-          const originY = resolved.docked ? visibleDockedY : resolved.y;
           dragSessionRef.current = {
             pointerId: event.pointerId,
             startClientX: event.clientX,
             startClientY: event.clientY,
             originX: resolved.x,
-            originY,
+            originY: resolved.y,
           };
           setDragOffset({ dx: 0, dy: 0 });
-          if (props.rightColumnAnchor !== null) {
+          if (hasAnyColumnAnchor) {
             props.onDragPreviewChange({
               key,
               fromDocked: resolved.docked,
+              fromSide: resolved.dockSide,
               x: resolved.x,
-              y: originY,
+              y: resolved.y,
               width: resolved.width,
               outerHeight,
             });
@@ -557,10 +592,11 @@ function FloatingWidgetCard(props: {
           const dx = event.clientX - session.startClientX;
           const dy = event.clientY - session.startClientY;
           setDragOffset({ dx, dy });
-          if (props.rightColumnAnchor !== null) {
+          if (hasAnyColumnAnchor) {
             props.onDragPreviewChange({
               key,
               fromDocked: resolved.docked,
+              fromSide: resolved.dockSide,
               x: session.originX + dx,
               y: session.originY + dy,
               width: resolved.width,
@@ -642,7 +678,6 @@ function FloatingWidgetCard(props: {
             environmentId={props.environmentId}
             plugin={props.plugin}
             placement="floating"
-            onHostWheel={handleCardHostWheel}
           />
           {isInteracting ? (
             <div aria-hidden className="absolute inset-0 z-10 bg-transparent" />
@@ -716,14 +751,13 @@ export function PluginFloatingWidgets(props: {
 }) {
   const nativeTitlebarHeight = useNativeTitlebarHeight();
   const minY = Math.max(VIEWPORT_MARGIN, nativeTitlebarHeight);
+  const leftColumnAnchor = usePluginLayoutStore((s) => s.leftColumnAnchor);
   const rightColumnAnchor = usePluginLayoutStore((s) => s.rightColumnAnchor);
   const floatingByKey = usePluginLayoutStore((s) => s.floatingByKey);
   const dockedOrder = usePluginLayoutStore((s) => s.dockedOrder);
   const topZOrder = usePluginLayoutStore((s) => s.topZOrder);
   const [dragPreview, setDragPreview] = useState<ActiveDragPreview | null>(null);
   const [activeResize, setActiveResize] = useState<ActiveResizePreview | null>(null);
-  const [dockScrollTop, setDockScrollTop] = useState(0);
-  const scrollbarDragRef = useRef<ScrollbarDragSession | null>(null);
   const [viewport, setViewport] = useState(() =>
     typeof window === "undefined"
       ? { width: 1280, height: 800 }
@@ -744,131 +778,91 @@ export function PluginFloatingWidgets(props: {
     return observeResize(document.documentElement, update);
   }, [hasPlugins]);
 
-  const dockedEntries =
-    rightColumnAnchor === null
-      ? []
-      : props.plugins
-          .map((plugin, index) => ({
-            plugin,
-            index,
-            key: pluginInstanceKey(props.environmentId, plugin.manifest.id),
-          }))
-          .filter((entry) => isWidgetDocked(floatingByKey[entry.key], rightColumnAnchor))
-          .toSorted((left, right) => {
-            const leftIdx = dockedOrder.indexOf(left.key);
-            const rightIdx = dockedOrder.indexOf(right.key);
-            if (leftIdx !== -1 && rightIdx !== -1) return leftIdx - rightIdx;
-            if (leftIdx !== -1) return -1;
-            if (rightIdx !== -1) return 1;
-            return left.index - right.index;
-          });
-
-  const dockedSlots: Array<DockedWidgetSlot> = [];
-  const dockedSlotByKey = new Map<string, DockedWidgetSlot>();
-  let totalDockedHeight = 0;
-  if (rightColumnAnchor !== null) {
-    let cursorY = rightColumnAnchor.startY;
-    for (const entry of dockedEntries) {
-      const saved = floatingByKey[entry.key];
-      const rawHeight =
-        activeResize?.key === entry.key
-          ? activeResize.height
-          : (saved?.height ?? entry.plugin.manifest.defaultSize?.height ?? 220);
-      const bodyHeight = clampDockedBodyHeight(rawHeight);
-      const collapsed = saved?.collapsed ?? false;
-      const outerHeight = collapsed ? WIDGET_HEADER_HEIGHT : bodyHeight + WIDGET_HEADER_HEIGHT;
-      const slot: DockedWidgetSlot = {
-        key: entry.key,
-        x: rightColumnAnchor.left,
-        y: cursorY,
-        width: rightColumnAnchor.width,
-        height: bodyHeight,
-        outerHeight,
-      };
-      dockedSlots.push(slot);
-      dockedSlotByKey.set(entry.key, slot);
-      cursorY += outerHeight + DOCK_GAP_PX;
-    }
-    if (dockedSlots.length > 0) {
-      totalDockedHeight = cursorY - rightColumnAnchor.startY - DOCK_GAP_PX;
-    }
-  }
-
-  const availableDockHeight =
-    rightColumnAnchor === null
-      ? 0
-      : Math.max(0, rightColumnAnchor.columnBottom - rightColumnAnchor.startY);
-  const maxScrollTop = Math.max(0, totalDockedHeight - availableDockHeight);
-  const effectiveScrollTop = Math.min(dockScrollTop, maxScrollTop);
-
-  const handleDockWheel = useStableCallback((deltaY: number, deltaMode: number): boolean => {
-    if (maxScrollTop <= 0 || !Number.isFinite(deltaY) || deltaY === 0) return false;
-    const pixelDelta = normalizeWheelDeltaY(deltaY, deltaMode, availableDockHeight);
-    setDockScrollTop((prev) => {
-      const current = Math.min(prev, maxScrollTop);
-      return Math.min(maxScrollTop, Math.max(0, Math.round(current + pixelDelta)));
+  const sortByDockedOrder = <T extends { readonly key: string; readonly index: number }>(
+    entries: ReadonlyArray<T>,
+  ) =>
+    entries.toSorted((left, right) => {
+      const leftIdx = dockedOrder.indexOf(left.key);
+      const rightIdx = dockedOrder.indexOf(right.key);
+      if (leftIdx !== -1 && rightIdx !== -1) return leftIdx - rightIdx;
+      if (leftIdx !== -1) return -1;
+      if (rightIdx !== -1) return 1;
+      return left.index - right.index;
     });
-    return true;
+
+  const indexedPlugins = props.plugins.map((plugin, index) => ({
+    plugin,
+    index,
+    key: pluginInstanceKey(props.environmentId, plugin.manifest.id),
+  }));
+
+  const leftEntries = sortByDockedOrder(
+    indexedPlugins.filter(
+      (entry) =>
+        resolveEffectiveDockSide(floatingByKey[entry.key], leftColumnAnchor, rightColumnAnchor) ===
+        "left",
+    ),
+  );
+  const rightEntries = sortByDockedOrder(
+    indexedPlugins.filter(
+      (entry) =>
+        resolveEffectiveDockSide(floatingByKey[entry.key], leftColumnAnchor, rightColumnAnchor) ===
+        "right",
+    ),
+  );
+
+  const leftDockedSlots = buildDockedSlotsForColumn({
+    side: "left",
+    anchor: leftColumnAnchor,
+    entries: leftEntries,
+    floatingByKey,
+    activeResize,
+  });
+  const rightDockedSlots = buildDockedSlotsForColumn({
+    side: "right",
+    anchor: rightColumnAnchor,
+    entries: rightEntries,
+    floatingByKey,
+    activeResize,
   });
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- registers dock wheel handler so ThreadDetailsCard can chain unconsumed wheel events
-  useEffect(() => {
-    if (!hasPlugins || rightColumnAnchor === null) return;
-    return registerDockWheelHandler(handleDockWheel);
-  }, [handleDockWheel, hasPlugins, rightColumnAnchor]);
+  const dockedSlotByKey = new Map<string, DockedWidgetSlot>();
+  for (const slot of leftDockedSlots) {
+    dockedSlotByKey.set(slot.key, slot);
+  }
+  for (const slot of rightDockedSlots) {
+    dockedSlotByKey.set(slot.key, slot);
+  }
 
   if (props.plugins.length === 0) return null;
 
-  const orderedDockedKeys = dockedSlots.map((slot) => slot.key);
+  const orderedLeftDockedKeys = leftDockedSlots.map((slot) => slot.key);
+  const orderedRightDockedKeys = rightDockedSlots.map((slot) => slot.key);
   const snapTarget = computeSnapTarget(
+    leftColumnAnchor,
+    leftDockedSlots,
     rightColumnAnchor,
-    dockedSlots,
+    rightDockedSlots,
     dragPreview,
-    effectiveScrollTop,
   );
   const suppressDockTransition = activeResize !== null || dragPreview !== null;
-  const thumbHeight =
-    totalDockedHeight > 0
-      ? Math.max(
-          SCROLLBAR_MIN_THUMB_PX,
-          Math.round((availableDockHeight / totalDockedHeight) * availableDockHeight),
-        )
-      : SCROLLBAR_MIN_THUMB_PX;
-  const maxThumbOffset = Math.max(0, availableDockHeight - thumbHeight);
-  const thumbTop =
-    maxScrollTop > 0 ? Math.round((effectiveScrollTop / maxScrollTop) * maxThumbOffset) : 0;
+  const showSnapBox =
+    dragPreview !== null &&
+    snapTarget !== null &&
+    (!dragPreview.fromDocked || dragPreview.fromSide !== snapTarget.side);
 
   return (
     <>
-      {rightColumnAnchor !== null && dockedSlots.length > 0 && availableDockHeight > 0 ? (
-        <div
-          aria-hidden
-          data-plugin-dock-scroll-area
-          style={{
-            left: rightColumnAnchor.left,
-            top: rightColumnAnchor.startY,
-            width: rightColumnAnchor.width,
-            height: availableDockHeight,
-            zIndex: 0,
-          }}
-          onWheel={(event) => {
-            if (handleDockWheel(event.deltaY, event.deltaMode)) {
-              event.preventDefault();
-            }
-          }}
-          className="fixed bg-transparent"
-        />
-      ) : null}
-      {rightColumnAnchor !== null && snapTarget !== null ? (
+      {snapTarget !== null ? (
         <>
-          {dragPreview !== null && !dragPreview.fromDocked ? (
+          {showSnapBox ? (
             <div
               aria-hidden
-              data-plugin-snap-preview
+              data-plugin-snap-preview={snapTarget.side}
               style={{
-                left: rightColumnAnchor.left,
-                top: Math.max(rightColumnAnchor.columnTop, snapTarget.lineY + 2),
-                width: rightColumnAnchor.width,
+                left: snapTarget.anchor.left,
+                top: Math.max(snapTarget.anchor.columnTop, snapTarget.lineY + 2),
+                width: snapTarget.anchor.width,
                 height: Math.min(dragPreview.outerHeight, 260),
                 zIndex: topZOrder + 5,
               }}
@@ -877,11 +871,11 @@ export function PluginFloatingWidgets(props: {
           ) : null}
           <div
             aria-hidden
-            data-plugin-drop-indicator
+            data-plugin-drop-indicator={snapTarget.side}
             style={{
-              left: rightColumnAnchor.left + 8,
+              left: snapTarget.anchor.left + 8,
               top: snapTarget.lineY - 1,
-              width: Math.max(24, rightColumnAnchor.width - 16),
+              width: Math.max(24, snapTarget.anchor.width - 16),
               zIndex: topZOrder + 15,
             }}
             className="pointer-events-none fixed h-0.5 rounded-full bg-primary shadow-sm"
@@ -898,90 +892,20 @@ export function PluginFloatingWidgets(props: {
             index={index}
             viewport={viewport}
             minY={minY}
+            leftColumnAnchor={leftColumnAnchor}
             rightColumnAnchor={rightColumnAnchor}
             dockedSlot={dockedSlotByKey.get(key)}
-            dockedSlots={dockedSlots}
-            orderedDockedKeys={orderedDockedKeys}
-            effectiveScrollTop={effectiveScrollTop}
+            leftDockedSlots={leftDockedSlots}
+            rightDockedSlots={rightDockedSlots}
+            orderedLeftDockedKeys={orderedLeftDockedKeys}
+            orderedRightDockedKeys={orderedRightDockedKeys}
             suppressDockTransition={suppressDockTransition}
             topZOrder={topZOrder}
             onDragPreviewChange={setDragPreview}
             onResizePreviewChange={setActiveResize}
-            onDockWheel={handleDockWheel}
           />
         );
       })}
-      {rightColumnAnchor !== null && maxScrollTop > 0 && availableDockHeight > 0 ? (
-        <div
-          aria-hidden
-          data-plugin-dock-scrollbar
-          style={{
-            left: Math.min(
-              viewport.width - 8,
-              rightColumnAnchor.left + rightColumnAnchor.width + 2,
-            ),
-            top: rightColumnAnchor.startY,
-            height: availableDockHeight,
-            zIndex: topZOrder + 20,
-          }}
-          onWheel={(event) => {
-            if (handleDockWheel(event.deltaY, event.deltaMode)) {
-              event.preventDefault();
-            }
-          }}
-          onPointerDown={(event) => {
-            if (event.button !== 0 || event.target !== event.currentTarget) return;
-            const rect = event.currentTarget.getBoundingClientRect();
-            const clickY = event.clientY - rect.top - thumbHeight / 2;
-            const ratio =
-              maxThumbOffset > 0 ? Math.min(1, Math.max(0, clickY / maxThumbOffset)) : 0;
-            setDockScrollTop(Math.round(ratio * maxScrollTop));
-          }}
-          className="fixed w-1.5 select-none"
-        >
-          <div
-            data-plugin-dock-scrollbar-thumb
-            style={{
-              top: thumbTop,
-              height: thumbHeight,
-            }}
-            onPointerDown={(event) => {
-              if (event.button !== 0) return;
-              event.preventDefault();
-              event.stopPropagation();
-              try {
-                event.currentTarget.setPointerCapture(event.pointerId);
-              } catch {
-                // Synthetic pointer events have no active pointer to capture.
-              }
-              scrollbarDragRef.current = {
-                pointerId: event.pointerId,
-                startClientY: event.clientY,
-                originScrollTop: effectiveScrollTop,
-              };
-            }}
-            onPointerMove={(event) => {
-              const session = scrollbarDragRef.current;
-              if (session === null || session.pointerId !== event.pointerId) return;
-              if (maxThumbOffset <= 0) return;
-              const dy = event.clientY - session.startClientY;
-              const nextScrollTop = Math.round(
-                session.originScrollTop + (dy / maxThumbOffset) * maxScrollTop,
-              );
-              setDockScrollTop(Math.min(maxScrollTop, Math.max(0, nextScrollTop)));
-            }}
-            onPointerUp={(event) => {
-              const session = scrollbarDragRef.current;
-              if (session === null || session.pointerId !== event.pointerId) return;
-              scrollbarDragRef.current = null;
-            }}
-            onLostPointerCapture={() => {
-              scrollbarDragRef.current = null;
-            }}
-            className="absolute inset-x-0 rounded-full bg-muted-foreground/30 transition-colors hover:bg-muted-foreground/50"
-          />
-        </div>
-      ) : null}
     </>
   );
 }

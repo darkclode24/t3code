@@ -320,57 +320,6 @@ describe("parsePluginBridgeInbound", () => {
     expect(parsePluginBridgeInbound({ t3Plugin: 1, type: "keydown", key: "k" })).toBeUndefined();
   });
 
-  it("validates wheel messages", () => {
-    expect(
-      parsePluginBridgeInbound({ t3Plugin: 1, type: "wheel", deltaY: 120, deltaMode: 0 }),
-    ).toEqual({
-      t3Plugin: 1,
-      type: "wheel",
-      deltaY: 120,
-      deltaMode: 0,
-    });
-    expect(
-      parsePluginBridgeInbound({ t3Plugin: 1, type: "wheel", deltaY: -3, deltaMode: 1 }),
-    ).toEqual({
-      t3Plugin: 1,
-      type: "wheel",
-      deltaY: -3,
-      deltaMode: 1,
-    });
-    expect(
-      parsePluginBridgeInbound({ t3Plugin: 1, type: "wheel", deltaY: 1, deltaMode: 2 }),
-    ).toEqual({
-      t3Plugin: 1,
-      type: "wheel",
-      deltaY: 1,
-      deltaMode: 2,
-    });
-
-    expect(
-      parsePluginBridgeInbound({ t3Plugin: 1, type: "wheel", deltaY: Number.NaN, deltaMode: 0 }),
-    ).toBeUndefined();
-    expect(
-      parsePluginBridgeInbound({
-        t3Plugin: 1,
-        type: "wheel",
-        deltaY: Number.POSITIVE_INFINITY,
-        deltaMode: 0,
-      }),
-    ).toBeUndefined();
-    expect(
-      parsePluginBridgeInbound({ t3Plugin: 1, type: "wheel", deltaY: "120", deltaMode: 0 }),
-    ).toBeUndefined();
-    expect(
-      parsePluginBridgeInbound({ t3Plugin: 1, type: "wheel", deltaY: 120, deltaMode: 3 }),
-    ).toBeUndefined();
-    expect(
-      parsePluginBridgeInbound({ t3Plugin: 1, type: "wheel", deltaY: 120, deltaMode: -1 }),
-    ).toBeUndefined();
-    expect(
-      parsePluginBridgeInbound({ t3Plugin: 1, type: "wheel", deltaY: 120, deltaMode: "0" }),
-    ).toBeUndefined();
-  });
-
   it("rejects invalid and malformed inputs", () => {
     expect(parsePluginBridgeInbound(null)).toBeUndefined();
     expect(parsePluginBridgeInbound(undefined)).toBeUndefined();

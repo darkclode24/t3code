@@ -9,7 +9,6 @@ import {
   type PluginStateRecord,
   type PluginSummary,
 } from "@t3tools/contracts";
-import { POMODORO_STARTER_UPSERT_INPUT } from "@t3tools/shared/pomodoroStarter";
 import { createFileRoute, useNavigate, useRouter } from "@tanstack/react-router";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
 import {
@@ -161,54 +160,13 @@ function PluginsSettingsRoute() {
 }
 
 function EnvironmentPluginsManager(props: { readonly environmentId: EnvironmentId }) {
-  const gt = useGT();
   const setting = useSearchableSetting();
   const catalog = useEnvironmentPluginCatalog(props.environmentId);
-  const canUpsert = useAtomValue(pluginEnvironment.upsert.permissionAtom(props.environmentId));
-  const upsertPlugin = useAtomCommand(pluginEnvironment.upsert, { reportFailure: false });
-  const [resettingStarter, setResettingStarter] = useState(false);
-
-  const handleResetPomodoroStarter = async () => {
-    if (resettingStarter || !canUpsert) return;
-    setResettingStarter(true);
-    const result = await upsertPlugin({
-      environmentId: props.environmentId,
-      input: POMODORO_STARTER_UPSERT_INPUT,
-    });
-    setResettingStarter(false);
-    if (result._tag === "Failure") {
-      const err = squashAtomCommandFailure(result);
-      toastManager.add({
-        type: "error",
-        title: gt`Could not reset Pomodoro starter`,
-        description: thrownErrorMessage(err, m) ?? undefined,
-      });
-      return;
-    }
-    toastManager.add({
-      type: "success",
-      title: gt`Pomodoro starter reset`,
-    });
-  };
 
   return (
     <SettingsPageContainer>
       {catalog.degraded.length > 0 ? <DegradedPluginsWarning entries={catalog.degraded} /> : null}
-      <SettingsSection
-        {...setting("live-plugins")}
-        headerAction={
-          <Button
-            size="sm"
-            variant="outline"
-            disabled={resettingStarter || !canUpsert}
-            aria-busy={resettingStarter}
-            onClick={() => void handleResetPomodoroStarter()}
-          >
-            <RotateCcwIcon className="size-3.5" aria-hidden />
-            <T>Reset Pomodoro starter</T>
-          </Button>
-        }
-      >
+      <SettingsSection {...setting("live-plugins")}>
         {!catalog.hasInitialSnapshot && catalog.isPending ? (
           <SettingsRow
             title={<T>Loading plugins…</T>}
@@ -224,9 +182,7 @@ function EnvironmentPluginsManager(props: { readonly environmentId: EnvironmentI
         ) : catalog.plugins.length === 0 ? (
           <SettingsRow
             title={<T>No plugins installed</T>}
-            description={
-              <T>Ask an agent to build a plugin or reset the Pomodoro starter to get started.</T>
-            }
+            description={<T>Ask an agent to build a plugin to get started.</T>}
           />
         ) : (
           catalog.plugins.map((plugin) => (

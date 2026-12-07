@@ -226,7 +226,6 @@ export function PluginSandboxFrame(props: {
   readonly placement: PluginPlacement;
   readonly className?: string | undefined;
   readonly heartbeatTimeoutMs?: number | undefined;
-  readonly onHostWheel?: ((deltaY: number, deltaMode: number) => void) | undefined;
 }) {
   const mountKey = `${props.environmentId}:${props.plugin.manifest.id}:${props.plugin.manifest.installationId}:${props.plugin.manifest.version}`;
   const reloadNonce = usePluginLayoutStore(
@@ -249,7 +248,6 @@ export function PluginSandboxFrame(props: {
         placement={props.placement}
         className={props.className}
         heartbeatTimeoutMs={props.heartbeatTimeoutMs}
-        onHostWheel={props.onHostWheel}
       />
     </PluginSandboxErrorBoundary>
   );
@@ -261,7 +259,6 @@ function PluginSandboxFrameInner(props: {
   readonly placement: PluginPlacement;
   readonly className?: string | undefined;
   readonly heartbeatTimeoutMs?: number | undefined;
-  readonly onHostWheel?: ((deltaY: number, deltaMode: number) => void) | undefined;
 }) {
   const gt = useGT();
   const theme = useHtmlRenderTheme();
@@ -583,10 +580,6 @@ function PluginSandboxFrameInner(props: {
     })();
   });
 
-  const handleHostWheel = useStableCallback((deltaY: number, deltaMode: number) => {
-    props.onHostWheel?.(deltaY, deltaMode);
-  });
-
   const attachFrame = useStableCallback((frame: HTMLIFrameElement) => {
     if (mountedDoc === null) return;
     frameRef.current = frame;
@@ -656,9 +649,6 @@ function PluginSandboxFrameInner(props: {
                 cancelable: true,
               }),
             );
-            return;
-          case "wheel":
-            handleHostWheel(message.deltaY, message.deltaMode);
             return;
           case "saveAsset":
             handleSaveAssetRequest(message.id, message.mimeType, message.data, message.name);

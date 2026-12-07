@@ -9247,8 +9247,6 @@
     "."
   ],
   "e7c2830813bc3f5d": "Replacer dans la barre latérale",
-  "4e18a6742a435267": "Impossible de réinitialiser le modèle Pomodoro",
-  "757ed74c2c51f0a7": "Modèle Pomodoro réinitialisé",
   "0769b2f7dfa818cc": "Avertissements des plugins",
   "63a6c414c6e933c8": "Impossible de mettre à jour le plugin",
   "482bdc59c9444a5c": "Impossible de déplacer le plugin",
@@ -9284,11 +9282,10 @@
     }
   ],
   "3ca071878ac249cb": "Mettez à jour T3 Code sur cet environnement ou sélectionnez un autre environnement pour gérer les plugins de fenêtre en direct.",
-  "780b271bbe17b606": "Réinitialiser le modèle Pomodoro",
   "582e155f909e9bc4": "Chargement des plugins…",
   "3f70ee25d093550e": "Impossible de charger les plugins",
   "c4d804f8b70559a9": "Aucun plugin installé",
-  "97f268a0aec11e02": "Demandez à un agent de créer un plugin ou réinitialisez le modèle Pomodoro pour commencer.",
+  "fddc150170126fbd": "Ask an agent to build a plugin to get started.",
   "579821fa4540c5e1": "Certains fichiers de plugin sur cet environnement ont échoué à la validation et ont été ignorés. Les fichiers sur le disque n'ont pas été modifiés.",
   "4d8b6c21ef2d02c6": "Erreur",
   "a1cb2b4bdec3405f": [

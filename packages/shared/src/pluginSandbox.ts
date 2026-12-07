@@ -78,12 +78,6 @@ export type PluginBridgeInboundMessage =
   | { readonly t3Plugin: 1; readonly type: "heartbeatAck"; readonly id: string }
   | {
       readonly t3Plugin: 1;
-      readonly type: "wheel";
-      readonly deltaY: number;
-      readonly deltaMode: number;
-    }
-  | {
-      readonly t3Plugin: 1;
       readonly type: "saveAsset";
       readonly id: string;
       readonly mimeType: string;
@@ -223,26 +217,7 @@ function buildCss(nextTheme){
 function applyTheme(nextTheme){
   if(!nextTheme||typeof nextTheme!=="object")return;
   theme=clone(nextTheme);
-  window.addEventListener("wheel",function(event){
-  if(!event||typeof event.deltaY!=="number"||!Number.isFinite(event.deltaY)||event.deltaY===0)return;
-  var deltaY=event.deltaY;
-  var root=document.scrollingElement||document.documentElement;
-  var el=event.target;
-  if(el&&el.nodeType!==1)el=el.parentElement;
-  while(el){
-    var oy=window.getComputedStyle?window.getComputedStyle(el).overflowY:"";
-    var scrollable=oy==="auto"||oy==="scroll"||(el===root&&oy!=="hidden"&&oy!=="clip");
-    if(scrollable&&el.scrollHeight>el.clientHeight){
-      if(deltaY<0&&el.scrollTop>0)return;
-      if(deltaY>0&&el.scrollTop+el.clientHeight<el.scrollHeight-1)return;
-    }
-    if(el===root)break;
-    el=el.parentElement;
-  }
-  host.postMessage({t3Plugin:1,type:"wheel",deltaY:deltaY,deltaMode:event.deltaMode===1||event.deltaMode===2?event.deltaMode:0},"*");
-},{passive:true});
-
-document.documentElement.classList.toggle("dark",theme.appearance==="dark");
+  document.documentElement.classList.toggle("dark",theme.appearance==="dark");
   if(themeStyleEl)themeStyleEl.textContent=buildCss(theme);
   for(var i=0;i<themeListeners.length;i++){
     try{themeListeners[i](clone(theme));}catch(e){reportError(e);}
@@ -355,25 +330,6 @@ window.addEventListener("keydown",function(event){
   window.addEventListener("keydown",forward);
   setTimeout(function(){window.removeEventListener("keydown",forward);});
 },true);
-
-window.addEventListener("wheel",function(event){
-  if(!event||typeof event.deltaY!=="number"||!Number.isFinite(event.deltaY)||event.deltaY===0)return;
-  var deltaY=event.deltaY;
-  var root=document.scrollingElement||document.documentElement;
-  var el=event.target;
-  if(el&&el.nodeType!==1)el=el.parentElement;
-  while(el){
-    var oy=window.getComputedStyle?window.getComputedStyle(el).overflowY:"";
-    var scrollable=oy==="auto"||oy==="scroll"||(el===root&&oy!=="hidden"&&oy!=="clip");
-    if(scrollable&&el.scrollHeight>el.clientHeight){
-      if(deltaY<0&&el.scrollTop>0)return;
-      if(deltaY>0&&el.scrollTop+el.clientHeight<el.scrollHeight-1)return;
-    }
-    if(el===root)break;
-    el=el.parentElement;
-  }
-  host.postMessage({t3Plugin:1,type:"wheel",deltaY:deltaY,deltaMode:event.deltaMode===1||event.deltaMode===2?event.deltaMode:0},"*");
-},{passive:true});
 
 document.documentElement.classList.toggle("dark",theme.appearance==="dark");
 
@@ -631,21 +587,6 @@ export function parsePluginBridgeInbound(data: unknown): PluginBridgeInboundMess
         return undefined;
       }
       return { t3Plugin: 1, type: "heartbeatAck", id: record.id };
-    }
-    case "wheel": {
-      if (
-        typeof record.deltaY !== "number" ||
-        !Number.isFinite(record.deltaY) ||
-        (record.deltaMode !== 0 && record.deltaMode !== 1 && record.deltaMode !== 2)
-      ) {
-        return undefined;
-      }
-      return {
-        t3Plugin: 1,
-        type: "wheel",
-        deltaY: record.deltaY,
-        deltaMode: record.deltaMode,
-      };
     }
     case "saveAsset": {
       if (typeof record.id !== "string" || record.id.length === 0 || record.id.length > 64) {

@@ -34,7 +34,6 @@ const overlayHarness = vi.hoisted(() => ({
   suspended: false,
   sandboxMountCount: 0,
   iframeMountCount: 0,
-  hostWheelById: new Map<string, (deltaY: number, deltaMode: number) => void>(),
 }));
 
 vi.mock(import("./pluginLayoutStore"), async (importOriginal) => {
@@ -55,16 +54,8 @@ vi.mock(import("./pluginLayoutStore"), async (importOriginal) => {
 });
 
 vi.mock(import("./PluginSandboxFrame"), () => ({
-  PluginSandboxFrame: (props: {
-    readonly plugin: PluginSummary;
-    readonly onHostWheel?: ((deltaY: number, deltaMode: number) => void) | undefined;
-  }) => {
+  PluginSandboxFrame: (props: { readonly plugin: PluginSummary }) => {
     overlayHarness.sandboxMountCount += 1;
-    if (props.onHostWheel) {
-      overlayHarness.hostWheelById.set(props.plugin.manifest.id, props.onHostWheel);
-    } else {
-      overlayHarness.hostWheelById.delete(props.plugin.manifest.id);
-    }
     useEffect(() => {
       overlayHarness.iframeMountCount += 1;
     }, []);
@@ -318,87 +309,60 @@ describe("PluginFloatingWidgets & PluginStatusPills", () => {
     usePluginLayoutStore.getState().setRightColumnAnchor(null);
   });
 
-  it("scrolls three tall docked widgets with host and iframe wheel, clips to dock band, preserves iframe mounts, and shifts lower cards live during vertical resize", async () => {
-    const w1 = makePlugin("tall-1", "Tall One", "floating", { width: 280, height: 300 });
-    const w2 = makePlugin("tall-2", "Tall Two", "floating", { width: 280, height: 300 });
-    const w3 = makePlugin("tall-3", "Tall Three", "floating", { width: 280, height: 300 });
+  it("docks widgets on the left column when the sidebar is hidden, falls back when reopened, shifts lower cards live on vertical resize, and preserves iframe mounts", async () => {
+    const w1 = makePlugin("side-1", "Side One", "floating", { width: 280, height: 200 });
+    const w2 = makePlugin("side-2", "Side Two", "floating", { width: 280, height: 200 });
 
-    const anchorLeft = Math.max(300, window.innerWidth - 260 - 12);
+    const leftAnchor = {
+      left: 12,
+      width: 260,
+      columnTop: 60,
+      startY: 60,
+      columnBottom: 760,
+    };
+    const rightAnchorLeft = Math.max(400, window.innerWidth - 260 - 12);
+    const rightAnchor = {
+      left: rightAnchorLeft,
+      width: 260,
+      columnTop: 60,
+      startY: 160,
+      columnBottom: 760,
+    };
+
     overlayHarness.iframeMountCount = 0;
-    overlayHarness.hostWheelById.clear();
     usePluginLayoutStore.setState({
       floatingByKey: {},
       dockedOrder: [],
-      rightColumnAnchor: {
-        left: anchorLeft,
-        width: 260,
-        columnTop: 60,
-        startY: 160,
-        columnBottom: 600,
-      },
+      leftColumnAnchor: leftAnchor,
+      rightColumnAnchor: rightAnchor,
     });
 
     await using _screen = await render(
-      <PluginFloatingWidgets environmentId={envId} plugins={[w1, w2, w3]} />,
+      <PluginFloatingWidgets environmentId={envId} plugins={[w1, w2]} />,
     );
 
-    const card1 = document.querySelector<HTMLElement>('[data-plugin-floating-card="tall-1"]')!;
-    const card2 = document.querySelector<HTMLElement>('[data-plugin-floating-card="tall-2"]')!;
-    const card3 = document.querySelector<HTMLElement>('[data-plugin-floating-card="tall-3"]')!;
+    const card1 = document.querySelector<HTMLElement>('[data-plugin-floating-card="side-1"]')!;
+    const card2 = document.querySelector<HTMLElement>('[data-plugin-floating-card="side-2"]')!;
 
-    expect(overlayHarness.iframeMountCount).toBe(3);
-
-    // Each card keeps its full 300px body height (332px outer), not clamped by remainingHeight.
-    // startY=160; card1=160..492; card2=504..836 (partially clipped at 600); card3=848..1180 (clipped out).
+    expect(overlayHarness.iframeMountCount).toBe(2);
+    expect(card1.dataset.pluginDockSide).toBe("right");
+    expect(card2.dataset.pluginDockSide).toBe("right");
+    expect(card1.style.left).toBe(`${rightAnchorLeft}px`);
     expect(card1.style.top).toBe("160px");
-    expect(card2.style.top).toBe("504px");
-    expect(card3.style.top).toBe("848px");
-    expect(card1.style.clipPath).toBe("");
-    expect(card2.style.clipPath).toBe("inset(0px 0px 236px round 16px)");
-    expect(card3.className).toContain("invisible");
-    expect(card3.className).toContain("pointer-events-none");
-    expect(document.querySelector("[data-plugin-dock-scroll-area]")).not.toBeNull();
-    expect(document.querySelector("[data-plugin-dock-scrollbar]")).not.toBeNull();
+    // card1 outer height = 200 + 32 = 232, gap = 12 => card2 top = 404.
+    expect(card2.style.top).toBe("404px");
+    expect(document.querySelector("[data-plugin-dock-scrollbar]")).toBeNull();
+    expect(document.querySelector("[data-plugin-dock-scroll-area]")).toBeNull();
 
-    // Host wheel on card1 scrolls the dock down by 200px.
-    card1.dispatchEvent(
-      new WheelEvent("wheel", { bubbles: true, cancelable: true, deltaY: 200, deltaMode: 0 }),
-    );
-    await expect.poll(() => card1.style.top).toBe("-40px");
-    await expect.poll(() => card1.style.clipPath).toBe("inset(200px 0px 0px round 16px)");
-    await expect.poll(() => card2.style.top).toBe("304px");
-    await expect.poll(() => card2.style.clipPath).toBe("inset(0px 0px 36px round 16px)");
-    expect(overlayHarness.iframeMountCount).toBe(3);
-
-    // Forwarded iframe wheel (deltaMode=1 => 10 * 16 = 160px) scrolls further down to 360px total.
-    const onHostWheel2 = overlayHarness.hostWheelById.get("tall-2");
-    expect(onHostWheel2).toBeDefined();
-    onHostWheel2!(10, 1);
-    await expect.poll(() => card1.style.top).toBe("-200px");
-    await expect.poll(() => card1.className).toContain("invisible");
-    await expect.poll(() => card2.style.top).toBe("144px");
-    await expect.poll(() => card2.style.clipPath).toBe("inset(16px 0px 0px round 16px)");
-    await expect.poll(() => card3.style.top).toBe("488px");
-    await expect.poll(() => card3.className).not.toContain("invisible");
-    expect(overlayHarness.iframeMountCount).toBe(3);
-
-    // Scroll back to top before testing live vertical resize.
-    const scrollArea = document.querySelector<HTMLElement>("[data-plugin-dock-scroll-area]")!;
-    scrollArea.dispatchEvent(
-      new WheelEvent("wheel", { bubbles: true, cancelable: true, deltaY: -500, deltaMode: 0 }),
-    );
-    await expect.poll(() => card1.style.top).toBe("160px");
-    await expect.poll(() => card2.style.top).toBe("504px");
-
-    // Vertical resize of card1 shifts card2 and card3 live on pointermove before pointerup.
+    // Vertical resize of card1 shifts card2 live on pointermove before pointerup.
     const resizeHandle1 = card1.querySelector<HTMLElement>('[role="presentation"]')!;
     resizeHandle1.dispatchEvent(
       new PointerEvent("pointerdown", {
         bubbles: true,
         button: 0,
         pointerId: 11,
-        clientX: anchorLeft + 100,
-        clientY: 490,
+        clientX: rightAnchorLeft + 100,
+        clientY: 390,
       }),
     );
     resizeHandle1.dispatchEvent(
@@ -406,35 +370,30 @@ describe("PluginFloatingWidgets & PluginStatusPills", () => {
         bubbles: true,
         button: 0,
         pointerId: 11,
-        clientX: anchorLeft + 100,
-        clientY: 550,
+        clientX: rightAnchorLeft + 100,
+        clientY: 450,
       }),
     );
-
-    // card1 grew by +60px (300 -> 360), so card2 shifts 504 -> 564 and card3 shifts 848 -> 908 BEFORE pointerup.
-    await expect.poll(() => card2.style.top).toBe("564px");
-    await expect.poll(() => card3.style.top).toBe("908px");
-
+    await expect.poll(() => card2.style.top).toBe("464px");
     resizeHandle1.dispatchEvent(
       new PointerEvent("pointerup", {
         bubbles: true,
         button: 0,
         pointerId: 11,
-        clientX: anchorLeft + 100,
-        clientY: 550,
+        clientX: rightAnchorLeft + 100,
+        clientY: 450,
       }),
     );
-    await expect.poll(() => card2.style.top).toBe("564px");
-    expect(overlayHarness.iframeMountCount).toBe(3);
+    expect(overlayHarness.iframeMountCount).toBe(2);
 
-    // Detach and re-snap card1 without remounting any iframe.
+    // Drag card1 from the right column to the left column (available when sidebar is hidden).
     const header1 = card1.querySelector<HTMLElement>('[role="toolbar"]')!;
     header1.dispatchEvent(
       new PointerEvent("pointerdown", {
         bubbles: true,
         button: 0,
         pointerId: 12,
-        clientX: anchorLeft + 60,
+        clientX: rightAnchorLeft + 60,
         clientY: 176,
       }),
     );
@@ -444,51 +403,42 @@ describe("PluginFloatingWidgets & PluginStatusPills", () => {
         button: 0,
         pointerId: 12,
         clientX: 40,
-        clientY: 200,
+        clientY: 80,
       }),
     );
+    await expect
+      .poll(() => document.querySelector<HTMLElement>('[data-plugin-snap-preview="left"]'))
+      .not.toBeNull();
     header1.dispatchEvent(
       new PointerEvent("pointerup", {
         bubbles: true,
         button: 0,
         pointerId: 12,
         clientX: 40,
-        clientY: 200,
+        clientY: 80,
       }),
     );
-    await expect.poll(() => card1.dataset.pluginDocked).toBe("false");
-    expect(overlayHarness.iframeMountCount).toBe(3);
 
-    header1.dispatchEvent(
-      new PointerEvent("pointerdown", {
-        bubbles: true,
-        button: 0,
-        pointerId: 13,
-        clientX: 40,
-        clientY: 200,
-      }),
-    );
-    header1.dispatchEvent(
-      new PointerEvent("pointermove", {
-        bubbles: true,
-        button: 0,
-        pointerId: 13,
-        clientX: anchorLeft + 60,
-        clientY: 176,
-      }),
-    );
-    header1.dispatchEvent(
-      new PointerEvent("pointerup", {
-        bubbles: true,
-        button: 0,
-        pointerId: 13,
-        clientX: anchorLeft + 60,
-        clientY: 176,
-      }),
-    );
-    await expect.poll(() => card1.dataset.pluginDocked).toBe("true");
-    expect(overlayHarness.iframeMountCount).toBe(3);
+    await expect.poll(() => card1.dataset.pluginDockSide).toBe("left");
+    await expect.poll(() => card1.style.left).toBe("12px");
+    await expect.poll(() => card1.style.top).toBe("60px");
+    await expect.poll(() => card2.dataset.pluginDockSide).toBe("right");
+    await expect.poll(() => card2.style.top).toBe("160px");
+    expect(overlayHarness.iframeMountCount).toBe(2);
 
+    // Toggling the main sidebar back on clears leftColumnAnchor; card1 falls back to right column without losing dockSide="left".
+    usePluginLayoutStore.getState().setLeftColumnAnchor(null);
+    await expect.poll(() => card1.dataset.pluginDockSide).toBe("right");
+    await expect.poll(() => card1.style.left).toBe(`${rightAnchorLeft}px`);
+    expect(overlayHarness.iframeMountCount).toBe(2);
+
+    // Hiding the main sidebar again returns card1 to the left column without remounting iframes.
+    usePluginLayoutStore.getState().setLeftColumnAnchor(leftAnchor);
+    await expect.poll(() => card1.dataset.pluginDockSide).toBe("left");
+    await expect.poll(() => card1.style.left).toBe("12px");
+    expect(overlayHarness.iframeMountCount).toBe(2);
+
+    usePluginLayoutStore.getState().setLeftColumnAnchor(null);
     usePluginLayoutStore.getState().setRightColumnAnchor(null);
   });
 });

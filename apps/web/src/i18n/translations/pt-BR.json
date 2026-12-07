@@ -9228,8 +9228,6 @@
     "."
   ],
   "e7c2830813bc3f5d": "Mover de volta para a barra lateral",
-  "4e18a6742a435267": "Não foi possível redefinir o inicializador Pomodoro",
-  "757ed74c2c51f0a7": "Inicializador Pomodoro redefinido",
   "0769b2f7dfa818cc": "Avisos de plugins",
   "63a6c414c6e933c8": "Não foi possível atualizar o plugin",
   "482bdc59c9444a5c": "Não foi possível mover o plugin",
@@ -9265,11 +9263,10 @@
     }
   ],
   "3ca071878ac249cb": "Atualize o T3 Code neste ambiente ou selecione outro ambiente para gerenciar plugins de janela ao vivo.",
-  "780b271bbe17b606": "Redefinir inicializador Pomodoro",
   "582e155f909e9bc4": "Carregando plugins…",
   "3f70ee25d093550e": "Não foi possível carregar os plugins",
   "c4d804f8b70559a9": "Nenhum plugin instalado",
-  "97f268a0aec11e02": "Peça a um agente para criar um plugin ou redefina o inicializador Pomodoro para começar.",
+  "fddc150170126fbd": "Ask an agent to build a plugin to get started.",
   "579821fa4540c5e1": "Alguns arquivos de plugin neste ambiente falharam na validação e foram ignorados. Os arquivos no disco permaneceram intactos.",
   "4d8b6c21ef2d02c6": "Erro",
   "a1cb2b4bdec3405f": [

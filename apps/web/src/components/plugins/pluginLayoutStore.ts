@@ -34,6 +34,8 @@ const MAX_WIDGET_WIDTH = 900;
 const MIN_WIDGET_HEIGHT = 160;
 const MAX_WIDGET_HEIGHT = 800;
 
+export type DockSide = "left" | "right";
+
 export interface FloatingPluginLayout {
   readonly x?: number | undefined;
   readonly y?: number | undefined;
@@ -42,15 +44,18 @@ export interface FloatingPluginLayout {
   readonly collapsed: boolean;
   readonly zOrder: number;
   readonly docked?: boolean | undefined;
+  readonly dockSide?: DockSide | undefined;
 }
 
-export interface FloatingRightColumnAnchor {
+export interface FloatingColumnAnchor {
   readonly left: number;
   readonly width: number;
   readonly columnTop: number;
   readonly startY: number;
   readonly columnBottom: number;
 }
+
+export type FloatingRightColumnAnchor = FloatingColumnAnchor;
 
 export function pluginInstanceKey(environmentId: EnvironmentId, pluginId: PluginId): string {
   return `${environmentId}:${pluginId}`;
@@ -81,6 +86,8 @@ function parseFloatingLayoutEntry(raw: unknown): FloatingPluginLayout | null {
       ? Math.max(1, Math.round(record.zOrder))
       : 1;
   const docked = typeof record.docked === "boolean" ? record.docked : undefined;
+  const dockSide =
+    record.dockSide === "left" || record.dockSide === "right" ? record.dockSide : undefined;
   return {
     ...(x === undefined ? {} : { x }),
     ...(y === undefined ? {} : { y }),
@@ -89,6 +96,7 @@ function parseFloatingLayoutEntry(raw: unknown): FloatingPluginLayout | null {
     collapsed,
     zOrder,
     ...(docked === undefined ? {} : { docked }),
+    ...(dockSide === undefined ? {} : { dockSide }),
   };
 }
 
@@ -158,18 +166,21 @@ interface PluginLayoutStoreState {
   floatingByKey: Record<string, FloatingPluginLayout>;
   dockedOrder: ReadonlyArray<string>;
   topZOrder: number;
-  rightColumnAnchor: FloatingRightColumnAnchor | null;
+  rightColumnAnchor: FloatingColumnAnchor | null;
+  leftColumnAnchor: FloatingColumnAnchor | null;
   statusByKey: Record<string, PluginRuntimeStatus>;
   reloadNonceByKey: Record<string, number>;
   statusPopoverOpenKey: string | null;
   statusPopoverAnchor: StatusPopoverAnchor | null;
 
-  setRightColumnAnchor: (anchor: FloatingRightColumnAnchor | null) => void;
+  setRightColumnAnchor: (anchor: FloatingColumnAnchor | null) => void;
+  setLeftColumnAnchor: (anchor: FloatingColumnAnchor | null) => void;
   setFloatingPosition: (key: string, x: number, y: number, defaultSize?: PluginDefaultSize) => void;
   setFloatingDocked: (
     key: string,
     docked: boolean,
     options?: {
+      readonly dockSide?: DockSide | undefined;
       readonly x?: number | undefined;
       readonly y?: number | undefined;
       readonly insertIndex?: number | undefined;
@@ -203,6 +214,7 @@ export const usePluginLayoutStore = create<PluginLayoutStoreState>()(
       dockedOrder: [],
       topZOrder: 1,
       rightColumnAnchor: null,
+      leftColumnAnchor: null,
       statusByKey: {},
       reloadNonceByKey: {},
       statusPopoverOpenKey: null,
@@ -226,6 +238,24 @@ export const usePluginLayoutStore = create<PluginLayoutStoreState>()(
           return { rightColumnAnchor: anchor };
         }),
 
+      setLeftColumnAnchor: (anchor) =>
+        set((state) => {
+          const prev = state.leftColumnAnchor;
+          if (
+            prev === anchor ||
+            (prev !== null &&
+              anchor !== null &&
+              prev.left === anchor.left &&
+              prev.width === anchor.width &&
+              prev.columnTop === anchor.columnTop &&
+              prev.startY === anchor.startY &&
+              prev.columnBottom === anchor.columnBottom)
+          ) {
+            return state;
+          }
+          return { leftColumnAnchor: anchor };
+        }),
+
       setFloatingPosition: (key, x, y, defaultSize) =>
         set((state) => {
           const current = state.floatingByKey[key] ?? defaultFloatingLayout(defaultSize);
@@ -240,9 +270,14 @@ export const usePluginLayoutStore = create<PluginLayoutStoreState>()(
       setFloatingDocked: (key, docked, options) =>
         set((state) => {
           const current = state.floatingByKey[key] ?? defaultFloatingLayout(options?.defaultSize);
+          const { dockSide: _prevSide, ...currentWithoutSide } = current;
+          const nextSide: DockSide | undefined = docked
+            ? (options?.dockSide ?? current.dockSide ?? "right")
+            : undefined;
           const nextEntry: FloatingPluginLayout = {
-            ...current,
+            ...currentWithoutSide,
             docked,
+            ...(nextSide !== undefined ? { dockSide: nextSide } : {}),
             ...(options?.x !== undefined ? { x: Math.round(options.x) } : {}),
             ...(options?.y !== undefined ? { y: Math.round(options.y) } : {}),
           };
@@ -404,24 +439,6 @@ export const usePluginLayoutStore = create<PluginLayoutStoreState>()(
     },
   ),
 );
-
-export type DockWheelHandler = (deltaY: number, deltaMode: number) => boolean;
-
-let activeDockWheelHandler: DockWheelHandler | null = null;
-
-export function registerDockWheelHandler(handler: DockWheelHandler): () => void {
-  activeDockWheelHandler = handler;
-  return () => {
-    if (activeDockWheelHandler === handler) {
-      activeDockWheelHandler = null;
-    }
-  };
-}
-
-export function dispatchDockWheel(deltaY: number, deltaMode: number): boolean {
-  if (activeDockWheelHandler === null) return false;
-  return activeDockWheelHandler(deltaY, deltaMode);
-}
 
 const tickerListeners = new Set<() => void>();
 let tickerNowMs = Date.now();

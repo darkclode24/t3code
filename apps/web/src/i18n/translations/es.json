@@ -9188,8 +9188,6 @@
     "."
   ],
   "e7c2830813bc3f5d": "Mover de vuelta a la barra lateral",
-  "4e18a6742a435267": "No se pudo restablecer la plantilla Pomodoro",
-  "757ed74c2c51f0a7": "Plantilla Pomodoro restablecida",
   "0769b2f7dfa818cc": "Advertencias de plugins",
   "63a6c414c6e933c8": "No se pudo actualizar el plugin",
   "482bdc59c9444a5c": "No se pudo mover el plugin",
@@ -9225,11 +9223,10 @@
     }
   ],
   "3ca071878ac249cb": "Actualiza T3 Code en este entorno o selecciona otro entorno para administrar plugins de ventana en vivo.",
-  "780b271bbe17b606": "Restablecer plantilla Pomodoro",
   "582e155f909e9bc4": "Cargando plugins…",
   "3f70ee25d093550e": "No se pudieron cargar los plugins",
   "c4d804f8b70559a9": "No hay plugins instalados",
-  "97f268a0aec11e02": "Pide a un agente que cree un plugin o restablece la plantilla Pomodoro para empezar.",
+  "fddc150170126fbd": "Ask an agent to build a plugin to get started.",
   "579821fa4540c5e1": "Algunos archivos de plugin en este entorno fallaron la validación y se omitieron. Los archivos en disco no se modificaron.",
   "4d8b6c21ef2d02c6": "Error",
   "a1cb2b4bdec3405f": [

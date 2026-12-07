@@ -9046,8 +9046,6 @@
     "."
   ],
   "e7c2830813bc3f5d": "Move back to sidebar",
-  "4e18a6742a435267": "Could not reset Pomodoro starter",
-  "757ed74c2c51f0a7": "Pomodoro starter reset",
   "0769b2f7dfa818cc": "Plugin warnings",
   "63a6c414c6e933c8": "Could not update plugin",
   "482bdc59c9444a5c": "Could not move plugin",
@@ -9083,11 +9081,10 @@
     }
   ],
   "3ca071878ac249cb": "Update T3 Code on this environment or select another environment to manage live window plugins.",
-  "780b271bbe17b606": "Reset Pomodoro starter",
   "582e155f909e9bc4": "Loading plugins…",
   "3f70ee25d093550e": "Could not load plugins",
   "c4d804f8b70559a9": "No plugins installed",
-  "97f268a0aec11e02": "Ask an agent to build a plugin or reset the Pomodoro starter to get started.",
+  "fddc150170126fbd": "Ask an agent to build a plugin to get started.",
   "579821fa4540c5e1": "Some plugin files on this environment failed validation and were skipped. Files on disk were left untouched.",
   "4d8b6c21ef2d02c6": "Error",
   "a1cb2b4bdec3405f": [
