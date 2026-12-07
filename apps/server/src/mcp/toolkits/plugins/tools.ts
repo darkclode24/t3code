@@ -23,7 +23,8 @@ const PluginToolDescription = [
   "Manage live HTML window plugins on this environment.",
   "Actions: list, read, upsert (create/update; html required on create), toggle (enabled/placement), delete.",
   "Authoring rules for html (<= 256 KiB self-contained document): use T3 theme CSS vars (--background, --foreground, --card, --primary, --muted, --accent, --border, --radius, --font-sans, --font-mono).",
-  "SDK (window.t3Plugin): getState(key?), await setState(patchOrKey, value?), await deleteState(key), onStateChange(cb), toast({title,description?,type?}), setStatus({text,until?,tone?}|null), getTheme(), onThemeChange(cb), placement.",
+  "SDK (window.t3Plugin): getState(key?), await setState(patchOrKey, value?), await deleteState(key), onStateChange(cb), await saveAsset(fileOrBlob, opts?), await getAssetUrl(assetId), await deleteAsset(assetId), toast({title,description?,type?}), setStatus({text,until?,tone?}|null), getTheme(), onThemeChange(cb), placement.",
+  "For images, video, and audio, persist binary media via saveAsset()/getAssetUrl()/deleteAsset() and store only {assetId,name,mimeType} references in setState().",
   "Await setState() confirmation before showing completion toasts. Forbidden: localStorage, document.cookie, alert/confirm, external CDNs, infinite CSS animations, or idle requestAnimationFrame loops.",
 ].join(" ");
 

@@ -1,12 +1,13 @@
 import * as Schema from "effect/Schema";
 
-import { IsoDateTime, ProjectId, TrimmedNonEmptyString } from "./baseSchemas.ts";
+import { IsoDateTime, NonNegativeInt, ProjectId, TrimmedNonEmptyString } from "./baseSchemas.ts";
 import { pluginUtf8ByteLength } from "./plugins.ts";
 import { ProviderInstanceId } from "./providerInstance.ts";
 
 const BOT_ID_PATTERN = /^[a-z0-9][a-z0-9-]{0,40}$/;
 export const BOT_INSTRUCTIONS_MAX_BYTES = 16 * 1024;
 export const BOT_MAX_COUNT = 100;
+export const BOT_SKILLS_MAX_COUNT = 20;
 
 export function botUtf8ByteLength(value: string): number {
   return pluginUtf8ByteLength(value);
@@ -56,6 +57,30 @@ export const BotInstructions = Schema.String.check(
   ),
 );
 
+export const BotSkill = Schema.Struct({
+  name: TrimmedNonEmptyString.check(Schema.isMaxLength(128)),
+  description: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(500))),
+  path: TrimmedNonEmptyString.check(Schema.isMaxLength(1024)),
+});
+export type BotSkill = typeof BotSkill.Type;
+
+export const BotSkillSource = Schema.Literals(["bot", "agents", "provider"]);
+export type BotSkillSource = typeof BotSkillSource.Type;
+
+export const DiscoverableBotSkill = Schema.Struct({
+  name: TrimmedNonEmptyString.check(Schema.isMaxLength(128)),
+  description: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(500))),
+  path: TrimmedNonEmptyString.check(Schema.isMaxLength(1024)),
+  source: BotSkillSource,
+  displayName: Schema.optionalKey(TrimmedNonEmptyString),
+});
+export type DiscoverableBotSkill = typeof DiscoverableBotSkill.Type;
+
+export const BotsListSkillsResult = Schema.Struct({
+  skills: Schema.Array(DiscoverableBotSkill),
+});
+export type BotsListSkillsResult = typeof BotsListSkillsResult.Type;
+
 export const BotSummary = Schema.Struct({
   id: BotId,
   name: TrimmedNonEmptyString.check(Schema.isMaxLength(48)),
@@ -67,6 +92,7 @@ export const BotSummary = Schema.Struct({
   defaultModel: Schema.optionalKey(TrimmedNonEmptyString),
   defaultReasoningLevel: Schema.optionalKey(TrimmedNonEmptyString),
   defaultProjectId: Schema.optionalKey(ProjectId),
+  skillCount: Schema.optionalKey(NonNegativeInt),
   createdAt: IsoDateTime,
   updatedAt: IsoDateTime,
 });
@@ -75,6 +101,9 @@ export type BotSummary = typeof BotSummary.Type;
 export const BotDefinition = Schema.Struct({
   ...BotSummary.fields,
   instructions: BotInstructions,
+  skills: Schema.optionalKey(
+    Schema.Array(BotSkill).check(Schema.isMaxLength(BOT_SKILLS_MAX_COUNT)),
+  ),
 });
 export type BotDefinition = typeof BotDefinition.Type;
 
@@ -85,6 +114,9 @@ export const BotRevision = Schema.Struct({
   icon: BotIcon,
   color: BotColor,
   instructions: BotInstructions,
+  skills: Schema.optionalKey(
+    Schema.Array(BotSkill).check(Schema.isMaxLength(BOT_SKILLS_MAX_COUNT)),
+  ),
   formattedInstructions: Schema.String,
   createdAt: IsoDateTime,
 });
@@ -128,6 +160,9 @@ export const BotsUpsertInput = Schema.Struct({
   defaultModel: Schema.optionalKey(Schema.NullOr(TrimmedNonEmptyString)),
   defaultReasoningLevel: Schema.optionalKey(Schema.NullOr(TrimmedNonEmptyString)),
   defaultProjectId: Schema.optionalKey(Schema.NullOr(ProjectId)),
+  skills: Schema.optionalKey(
+    Schema.Array(BotSkill).check(Schema.isMaxLength(BOT_SKILLS_MAX_COUNT)),
+  ),
 });
 export type BotsUpsertInput = typeof BotsUpsertInput.Type;
 

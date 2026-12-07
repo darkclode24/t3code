@@ -405,6 +405,24 @@ export const usePluginLayoutStore = create<PluginLayoutStoreState>()(
   ),
 );
 
+export type DockWheelHandler = (deltaY: number, deltaMode: number) => boolean;
+
+let activeDockWheelHandler: DockWheelHandler | null = null;
+
+export function registerDockWheelHandler(handler: DockWheelHandler): () => void {
+  activeDockWheelHandler = handler;
+  return () => {
+    if (activeDockWheelHandler === handler) {
+      activeDockWheelHandler = null;
+    }
+  };
+}
+
+export function dispatchDockWheel(deltaY: number, deltaMode: number): boolean {
+  if (activeDockWheelHandler === null) return false;
+  return activeDockWheelHandler(deltaY, deltaMode);
+}
+
 const tickerListeners = new Set<() => void>();
 let tickerNowMs = Date.now();
 let tickerIntervalId: ReturnType<typeof setInterval> | null = null;

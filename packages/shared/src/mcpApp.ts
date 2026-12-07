@@ -20,6 +20,8 @@ const MAX_RESOURCE_URI_LENGTH = 4096;
 export interface McpAppCsp {
   readonly connectDomains?: ReadonlyArray<string>;
   readonly resourceDomains?: ReadonlyArray<string>;
+  /** Host-only media/image origin prefixes (never parsed from untrusted tool metadata). */
+  readonly mediaResourceDomains?: ReadonlyArray<string>;
   readonly frameDomains?: ReadonlyArray<string>;
   readonly baseUriDomains?: ReadonlyArray<string>;
 }
@@ -167,15 +169,18 @@ export function mcpAppToolCallableByApp(meta: unknown): boolean {
 /** Block undeclared origins, including self, which would expose T3's API. */
 export function mcpAppContentSecurityPolicy(csp: McpAppCsp | undefined): string {
   const resources = csp?.resourceDomains?.join(" ") ?? "";
+  const mediaResources = [resources, csp?.mediaResourceDomains?.join(" ") ?? ""]
+    .filter((entry) => entry.length > 0)
+    .join(" ");
   const list = (domains: ReadonlyArray<string> | undefined, fallback: string) =>
     domains === undefined || domains.length === 0 ? fallback : domains.join(" ");
   return [
     "default-src 'none'",
     `script-src 'unsafe-inline' ${resources}`.trim(),
     `style-src 'unsafe-inline' ${resources}`.trim(),
-    `img-src data: blob: ${resources}`.trim(),
+    `img-src data: blob: ${mediaResources}`.trim(),
     `font-src data: ${resources}`.trim(),
-    `media-src data: blob: ${resources}`.trim(),
+    `media-src data: blob: ${mediaResources}`.trim(),
     `connect-src ${list(csp?.connectDomains, "'none'")}`,
     // A blob: frame holds HTML the app already has and inherits its opaque
     // origin, sandbox and policy. Apps whose own embed can't load from an

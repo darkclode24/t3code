@@ -38,6 +38,7 @@ import {
   AuthOrchestrationOperateScope,
   AuthSessionId,
   ORCHESTRATION_PROTOCOL_HEADER,
+  PluginId,
 } from "@t3tools/contracts";
 import { layerOtlpSerialization } from "@t3tools/shared/observability";
 import {
@@ -46,10 +47,13 @@ import {
 } from "@t3tools/shared/desktopReadinessProof";
 import { FILE_PREVIEW_SCROLL_SCRIPT } from "@t3tools/shared/htmlRender";
 
+import * as AssetSigner from "./assets/AssetSigner.ts";
 import { openMediaFile } from "./assets/MediaFile.ts";
 import * as EnvironmentAuth from "./auth/EnvironmentAuth.ts";
+import * as ServerSecretStore from "./auth/ServerSecretStore.ts";
 import * as ServerConfig from "./config.ts";
 import * as BrowserTraceCollector from "./observability/BrowserTraceCollector.ts";
+import * as PluginService from "./plugins/PluginService.ts";
 
 import { assetResponseHeaders, assetFileResponse, downloadContentDisposition } from "./http.ts";
 import * as ServerHttp from "./http.ts";
@@ -1504,4 +1508,161 @@ describe("downloadContentDisposition", () => {
     expect(downloadContentDisposition("report.pdf")).toBe('attachment; filename="report.pdf"');
     expect(downloadContentDisposition('we"ird\n.pdf')).toBe('attachment; filename="we_ird_.pdf"');
   });
+});
+
+describe("plugin binary asset upload and streaming", () => {
+  it.live(
+    "streams plugin MP4 uploads with exact byte validation and serves HTTP 206 byte ranges",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-http-plugin-assets-" });
+        const configLayer = ServerConfig.layerTest(process.cwd(), baseDir).pipe(
+          Layer.provide(NodeServices.layer),
+        );
+        const secretStoreLayer = ServerSecretStore.layer.pipe(
+          Layer.provide(configLayer),
+          Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+        );
+        const assetSignerLayer = AssetSigner.layer.pipe(
+          Layer.provide(secretStoreLayer),
+          Layer.provide(configLayer),
+          Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+        );
+        const pluginServiceLayer = PluginService.layer.pipe(
+          Layer.provide(configLayer),
+          Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+        );
+        const sharedLayer = Layer.mergeAll(
+          configLayer,
+          secretStoreLayer,
+          assetSignerLayer,
+          pluginServiceLayer,
+          NodeServices.layer,
+          NodeCrypto.layer,
+        );
+
+        const { signed, staleUploadUrl } = yield* Effect.gen(function* () {
+          const plugins = yield* PluginService.PluginService;
+          const pluginId = PluginId.make("video-board");
+          const first = yield* plugins.upsert({
+            id: pluginId,
+            html: "<!doctype html><html><body>v1</body></html>",
+          });
+          const staleSigned = yield* plugins.createAssetUploadUrl({
+            pluginId,
+            installationId: first.manifest.installationId,
+            mimeType: "video/mp4",
+            sizeBytes: 4,
+          });
+          yield* plugins.delete(pluginId);
+          const recreated = yield* plugins.upsert({
+            id: pluginId,
+            html: "<!doctype html><html><body>v2</body></html>",
+          });
+          const payload = new TextEncoder().encode("0123456789ABCDEFGHIJKLMN");
+          const freshSigned = yield* plugins.createAssetUploadUrl({
+            pluginId,
+            installationId: recreated.manifest.installationId,
+            mimeType: "video/mp4",
+            sizeBytes: payload.byteLength,
+          });
+          return {
+            signed: freshSigned,
+            staleUploadUrl: staleSigned.uploadRelativeUrl,
+          };
+        }).pipe(Effect.provide(sharedLayer));
+
+        const routesLayer = Layer.mergeAll(
+          ServerHttp.layerPluginAssetUploadRoute,
+          ServerHttp.layerAssetRoute,
+        ).pipe(Layer.provideMerge(NodeHttpPlatform.layer), Layer.provideMerge(sharedLayer));
+        const { handler, dispose } = HttpRouter.toWebHandler(routesLayer, {
+          disableLogger: true,
+        });
+        const send = (request: Request) => handler(request, Context.empty() as never);
+
+        yield* Effect.gen(function* () {
+          const payload = new TextEncoder().encode("0123456789ABCDEFGHIJKLMN");
+
+          // Stale installationId is rejected with 409.
+          const staleResponse = yield* Effect.promise(() =>
+            send(
+              new Request(`http://localhost${staleUploadUrl}`, {
+                method: "POST",
+                headers: {
+                  "content-type": "video/mp4",
+                  "content-length": "4",
+                },
+                body: new Uint8Array([1, 2, 3, 4]),
+              }),
+            ),
+          );
+          expect(staleResponse.status).toBe(409);
+
+          // Missing or mismatched Content-Length is rejected with 400.
+          const badLengthResponse = yield* Effect.promise(() =>
+            send(
+              new Request(`http://localhost${signed.uploadRelativeUrl}`, {
+                method: "POST",
+                headers: {
+                  "content-type": "video/mp4",
+                  "content-length": String(payload.byteLength - 1),
+                },
+                body: payload.slice(0, payload.byteLength - 1),
+              }),
+            ),
+          );
+          expect(badLengthResponse.status).toBe(400);
+
+          // Valid streaming upload succeeds with 204.
+          const uploadResponse = yield* Effect.promise(() =>
+            send(
+              new Request(`http://localhost${signed.uploadRelativeUrl}`, {
+                method: "POST",
+                headers: {
+                  "content-type": "video/mp4",
+                  "content-length": String(payload.byteLength),
+                },
+                body: payload,
+              }),
+            ),
+          );
+          expect(uploadResponse.status).toBe(204);
+
+          // HTTP 206 Partial Content byte-range streaming via /api/assets.
+          const rangeResponse = yield* Effect.promise(() =>
+            send(
+              new Request(`http://localhost${signed.readRelativeUrl}`, {
+                method: "GET",
+                headers: {
+                  range: "bytes=4-11",
+                },
+              }),
+            ),
+          );
+          expect(rangeResponse.status).toBe(206);
+          expect(rangeResponse.headers.get("content-type")).toBe("video/mp4");
+          expect(rangeResponse.headers.get("accept-ranges")).toBe("bytes");
+          expect(rangeResponse.headers.get("content-range")).toBe(
+            `bytes 4-11/${payload.byteLength}`,
+          );
+          expect(rangeResponse.headers.get("x-content-type-options")).toBe("nosniff");
+          expect(yield* Effect.promise(() => rangeResponse.text())).toBe("456789AB");
+
+          // HEAD request returns headers with empty body.
+          const headResponse = yield* Effect.promise(() =>
+            send(
+              new Request(`http://localhost${signed.readRelativeUrl}`, {
+                method: "HEAD",
+              }),
+            ),
+          );
+          expect(headResponse.status).toBe(200);
+          expect(headResponse.headers.get("content-type")).toBe("video/mp4");
+          expect(headResponse.headers.get("content-length")).toBe(String(payload.byteLength));
+          expect(yield* Effect.promise(() => headResponse.text())).toBe("");
+        }).pipe(Effect.ensuring(Effect.promise(() => dispose())));
+      }).pipe(Effect.provide(NodeServices.layer)),
+  );
 });

@@ -580,7 +580,7 @@ const make = Effect.gen(function* () {
             threadId,
             projectId: launchRecord.projectId,
             title: botTitle,
-            titleRenamed: true,
+            titleRenamed: false,
             modelSelection: launchRecord.modelSelection,
             runtimeMode: launchRecord.runtimeMode as RuntimeMode,
             interactionMode: launchRecord.interactionMode,

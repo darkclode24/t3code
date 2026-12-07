@@ -1,9 +1,14 @@
 import {
+  PLUGIN_ASSETS_MAX_COUNT,
+  PLUGIN_ASSETS_MAX_TOTAL_BYTES,
+  PLUGIN_ASSET_MAX_BYTES,
+  PLUGIN_ASSET_READ_URL_TTL_MS,
   PLUGIN_ERROR_MAX_BYTES,
   PLUGIN_HTML_MAX_BYTES,
   PLUGIN_MAX_COUNT,
   PLUGIN_STATE_MAX_BYTES,
   POMODORO_STARTER_PLUGIN_ID,
+  PluginAssetId,
   PluginBundle,
   PluginCatalogSnapshot,
   PluginErrorReport,
@@ -13,9 +18,17 @@ import {
   PluginStateBlob,
   PluginStateRecord,
   PluginSummary,
+  PluginsCreateAssetUploadUrlInput,
+  PluginsCreateAssetUploadUrlResult,
+  PluginsDeleteAssetInput,
+  PluginsDeleteAssetResult,
+  PluginsGetAssetUrlInput,
+  PluginsGetAssetUrlResult,
   PluginsSetStateResult,
   PluginsUpsertInput,
   type PluginDegradedEntry,
+  normalizePluginAssetMimeType,
+  pluginAssetExtensionForMimeType,
   pluginUtf8ByteLength,
 } from "@t3tools/contracts";
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
@@ -31,7 +44,16 @@ import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 
+import { issuePluginAssetReadUrl } from "../assets/AssetAccess.ts";
+import type * as AssetSigner from "../assets/AssetSigner.ts";
 import * as ServerConfig from "../config.ts";
+import {
+  deletePluginAssetFile,
+  findPluginAsset,
+  inspectPluginAssetQuota,
+  issuePluginAssetUploadToken,
+  removeAllPluginAssetFiles,
+} from "./PluginAssetStorage.ts";
 import { POMODORO_STARTER_HTML, makePomodoroStarterManifest } from "./pomodoroStarter.ts";
 
 const PluginCatalogFile = Schema.Struct({
@@ -51,6 +73,7 @@ const PLUGIN_NAME_MAX_LENGTH = 64;
 const PLUGIN_DESCRIPTION_MAX_LENGTH = 256;
 
 const decodePluginId = Schema.decodeUnknownSync(PluginId);
+const decodePluginAssetId = Schema.decodeUnknownSync(PluginAssetId);
 const decodePluginBundleJson = Schema.decodeUnknownSync(Schema.fromJsonString(PluginBundle));
 const decodePluginStateJson = Schema.decodeUnknownSync(Schema.fromJsonString(PluginStateRecord));
 const decodePluginCatalogJson = Schema.decodeUnknownSync(Schema.fromJsonString(PluginCatalogFile));
@@ -186,6 +209,19 @@ export class PluginService extends Context.Service<
       readonly message: string;
       readonly callerKey?: string | undefined;
     }) => Effect.Effect<{ readonly recorded: boolean }, PluginOperationError>;
+    readonly createAssetUploadUrl: (
+      input: PluginsCreateAssetUploadUrlInput,
+    ) => Effect.Effect<
+      PluginsCreateAssetUploadUrlResult,
+      PluginOperationError,
+      AssetSigner.AssetSigner
+    >;
+    readonly getAsset: (
+      input: PluginsGetAssetUrlInput,
+    ) => Effect.Effect<PluginsGetAssetUrlResult, PluginOperationError, AssetSigner.AssetSigner>;
+    readonly deleteAsset: (
+      input: PluginsDeleteAssetInput,
+    ) => Effect.Effect<PluginsDeleteAssetResult, PluginOperationError>;
   }
 >()("t3/plugins/PluginService") {}
 
@@ -238,6 +274,25 @@ const make = Effect.gen(function* () {
           message: `Invalid plugin id '${rawId}'. Expected lowercase alphanumeric slug.`,
         }),
     });
+
+  const validatePluginAssetId = (
+    rawId: string,
+  ): Effect.Effect<PluginAssetId, PluginOperationError> =>
+    Effect.try({
+      try: () => decodePluginAssetId(rawId),
+      catch: () =>
+        new PluginOperationError({
+          code: "invalid_input",
+          message: `Invalid plugin asset id '${rawId}'. Expected lowercase alphanumeric slug.`,
+        }),
+    });
+
+  const provideStorageDeps = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+    effect.pipe(
+      Effect.provideService(ServerConfig.ServerConfig, config),
+      Effect.provideService(FileSystem.FileSystem, fs),
+      Effect.provideService(Path.Path, path),
+    );
 
   const summaryFor = (bundle: PluginBundle): PluginSummary => {
     const stateRecord = states.get(bundle.manifest.id);
@@ -712,6 +767,15 @@ const make = Effect.gen(function* () {
           const existed = bundles.has(pluginId);
           yield* removeFileIfPresent(bundleFilePath(pluginId));
           yield* removeFileIfPresent(stateFilePath(pluginId));
+          yield* provideStorageDeps(removeAllPluginAssetFiles(pluginId)).pipe(
+            Effect.mapError(
+              () =>
+                new PluginOperationError({
+                  code: "storage_error",
+                  message: `Failed to remove plugin assets for '${pluginId}'.`,
+                }),
+            ),
+          );
           bundles.delete(pluginId);
           states.delete(pluginId);
           lastErrors.delete(pluginId);
@@ -862,6 +926,216 @@ const make = Effect.gen(function* () {
     return { recorded: true };
   });
 
+  const createAssetUploadUrl: PluginService["Service"]["createAssetUploadUrl"] = Effect.fn(
+    "PluginService.createAssetUploadUrl",
+  )(function* (input) {
+    const pluginId = yield* validatePluginId(input.pluginId);
+    const mimeType = normalizePluginAssetMimeType(input.mimeType);
+    const extension = mimeType === null ? null : pluginAssetExtensionForMimeType(mimeType);
+    if (mimeType === null || extension === null) {
+      return yield* new PluginOperationError({
+        code: "invalid_input",
+        message: `Unsupported plugin asset MIME type '${input.mimeType}'.`,
+      });
+    }
+    if (!Number.isInteger(input.sizeBytes) || input.sizeBytes < 1) {
+      return yield* new PluginOperationError({
+        code: "invalid_input",
+        message: "Plugin asset size must be a positive integer.",
+      });
+    }
+    if (input.sizeBytes > PLUGIN_ASSET_MAX_BYTES) {
+      return yield* new PluginOperationError({
+        code: "limit_exceeded",
+        message: `Plugin asset exceeds ${PLUGIN_ASSET_MAX_BYTES} bytes.`,
+      });
+    }
+
+    return yield* getPluginLock(pluginId).withPermits(1)(
+      Effect.gen(function* () {
+        const bundle = bundles.get(pluginId);
+        if (!bundle) {
+          return yield* new PluginOperationError({
+            code: "not_found",
+            message: `Plugin '${pluginId}' was not found.`,
+          });
+        }
+        if (input.installationId !== bundle.manifest.installationId) {
+          return yield* new PluginOperationError({
+            code: "stale_installation",
+            message: `Plugin installation '${input.installationId}' is no longer active.`,
+          });
+        }
+
+        const quota = yield* provideStorageDeps(inspectPluginAssetQuota(pluginId)).pipe(
+          Effect.mapError(
+            () =>
+              new PluginOperationError({
+                code: "storage_error",
+                message: `Failed to inspect plugin asset storage for '${pluginId}'.`,
+              }),
+          ),
+        );
+        if (quota.count >= PLUGIN_ASSETS_MAX_COUNT) {
+          return yield* new PluginOperationError({
+            code: "limit_exceeded",
+            message: `Maximum of ${PLUGIN_ASSETS_MAX_COUNT} assets reached for plugin '${pluginId}'.`,
+          });
+        }
+        if (quota.totalBytes + input.sizeBytes > PLUGIN_ASSETS_MAX_TOTAL_BYTES) {
+          return yield* new PluginOperationError({
+            code: "limit_exceeded",
+            message: `Plugin '${pluginId}' assets would exceed ${PLUGIN_ASSETS_MAX_TOTAL_BYTES} bytes.`,
+          });
+        }
+
+        const assetId = PluginAssetId.make((yield* random.uuidV4()).toLowerCase());
+        const upload = yield* issuePluginAssetUploadToken({
+          pluginId,
+          installationId: bundle.manifest.installationId,
+          assetId,
+          extension,
+          mimeType,
+          sizeBytes: input.sizeBytes,
+        }).pipe(
+          Effect.mapError(
+            () =>
+              new PluginOperationError({
+                code: "storage_error",
+                message: `Failed to sign plugin asset upload URL for '${pluginId}'.`,
+              }),
+          ),
+        );
+        const read = yield* issuePluginAssetReadUrl({
+          pluginId,
+          assetId,
+          extension,
+          mimeType,
+          ttlMs: PLUGIN_ASSET_READ_URL_TTL_MS,
+        }).pipe(
+          Effect.mapError(
+            () =>
+              new PluginOperationError({
+                code: "storage_error",
+                message: `Failed to sign plugin asset read URL for '${pluginId}'.`,
+              }),
+          ),
+        );
+
+        return {
+          assetId,
+          uploadRelativeUrl: upload.relativeUrl,
+          readRelativeUrl: read.relativeUrl,
+          mimeType,
+          sizeBytes: input.sizeBytes,
+          uploadExpiresAt: upload.expiresAt,
+          readExpiresAt: read.expiresAt,
+        };
+      }),
+    );
+  });
+
+  const getAsset: PluginService["Service"]["getAsset"] = Effect.fn("PluginService.getAsset")(
+    function* (input) {
+      const pluginId = yield* validatePluginId(input.pluginId);
+      const assetId = yield* validatePluginAssetId(input.assetId);
+
+      return yield* getPluginLock(pluginId).withPermits(1)(
+        Effect.gen(function* () {
+          const bundle = bundles.get(pluginId);
+          if (!bundle) {
+            return yield* new PluginOperationError({
+              code: "not_found",
+              message: `Plugin '${pluginId}' was not found.`,
+            });
+          }
+          if (input.installationId !== bundle.manifest.installationId) {
+            return yield* new PluginOperationError({
+              code: "stale_installation",
+              message: `Plugin installation '${input.installationId}' is no longer active.`,
+            });
+          }
+
+          const found = yield* provideStorageDeps(findPluginAsset(pluginId, assetId)).pipe(
+            Effect.mapError(
+              () =>
+                new PluginOperationError({
+                  code: "storage_error",
+                  message: `Failed to inspect plugin asset '${assetId}'.`,
+                }),
+            ),
+          );
+          if (found === null) {
+            return yield* new PluginOperationError({
+              code: "not_found",
+              message: `Plugin asset '${assetId}' was not found.`,
+            });
+          }
+
+          const read = yield* issuePluginAssetReadUrl({
+            pluginId,
+            assetId: found.assetId,
+            extension: found.extension,
+            mimeType: found.mimeType,
+            ttlMs: PLUGIN_ASSET_READ_URL_TTL_MS,
+          }).pipe(
+            Effect.mapError(
+              () =>
+                new PluginOperationError({
+                  code: "storage_error",
+                  message: `Failed to sign plugin asset read URL for '${assetId}'.`,
+                }),
+            ),
+          );
+
+          return {
+            assetId: found.assetId,
+            relativeUrl: read.relativeUrl,
+            mimeType: found.mimeType,
+            sizeBytes: found.sizeBytes,
+            expiresAt: read.expiresAt,
+          };
+        }),
+      );
+    },
+  );
+
+  const deleteAsset: PluginService["Service"]["deleteAsset"] = Effect.fn(
+    "PluginService.deleteAsset",
+  )(function* (input) {
+    const pluginId = yield* validatePluginId(input.pluginId);
+    const assetId = yield* validatePluginAssetId(input.assetId);
+
+    return yield* getPluginLock(pluginId).withPermits(1)(
+      Effect.gen(function* () {
+        const bundle = bundles.get(pluginId);
+        if (!bundle) {
+          return yield* new PluginOperationError({
+            code: "not_found",
+            message: `Plugin '${pluginId}' was not found.`,
+          });
+        }
+        if (input.installationId !== bundle.manifest.installationId) {
+          return yield* new PluginOperationError({
+            code: "stale_installation",
+            message: `Plugin installation '${input.installationId}' is no longer active.`,
+          });
+        }
+
+        const deleted = yield* provideStorageDeps(deletePluginAssetFile(pluginId, assetId)).pipe(
+          Effect.mapError(
+            () =>
+              new PluginOperationError({
+                code: "storage_error",
+                message: `Failed to delete plugin asset '${assetId}'.`,
+              }),
+          ),
+        );
+        return { deleted };
+      }),
+    );
+  });
+
   return PluginService.of({
     list,
     subscribe,
@@ -872,6 +1146,9 @@ const make = Effect.gen(function* () {
     delete: remove,
     setState,
     reportError,
+    createAssetUploadUrl,
+    getAsset,
+    deleteAsset,
   });
 });
 

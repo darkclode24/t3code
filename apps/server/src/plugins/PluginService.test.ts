@@ -2,10 +2,14 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import {
+  PLUGIN_ASSETS_MAX_COUNT,
+  PLUGIN_ASSETS_MAX_TOTAL_BYTES,
+  PLUGIN_ASSET_MAX_BYTES,
   PLUGIN_HTML_MAX_BYTES,
   PLUGIN_MAX_COUNT,
   PLUGIN_STATE_MAX_BYTES,
   POMODORO_STARTER_PLUGIN_ID,
+  PluginAssetId,
   PluginId,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
@@ -14,14 +18,27 @@ import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Stream from "effect/Stream";
 
+import * as AssetSigner from "../assets/AssetSigner.ts";
+import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerConfig from "../config.ts";
 import * as PluginService from "./PluginService.ts";
 
-const makeLayer = (baseDir: string) =>
-  PluginService.layer.pipe(
-    Layer.provide(ServerConfig.layerTest(process.cwd(), baseDir)),
+const makeLayer = (baseDir: string) => {
+  const configLayer = ServerConfig.layerTest(process.cwd(), baseDir);
+  const signerLayer = AssetSigner.layer.pipe(
+    Layer.provide(ServerSecretStore.layer),
+    Layer.provide(configLayer),
     Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
   );
+  return Layer.mergeAll(
+    PluginService.layer.pipe(
+      Layer.provide(configLayer),
+      Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+    ),
+    signerLayer,
+    configLayer,
+  );
+};
 
 it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("PluginService", (it) => {
   it.effect("seeds starter Pomodoro once and respects intentional deletion across restarts", () =>
@@ -253,5 +270,168 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("PluginService", 
         expect("state" in initial.plugins[0]!).toBe(false);
       }).pipe(Effect.provide(makeLayer(baseDir)));
     }),
+  );
+
+  it.effect(
+    "enforces plugin asset MIME allowlist, installationId, quotas, and cleanup on delete",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-plugin-assets-" });
+
+        yield* Effect.gen(function* () {
+          const service = yield* PluginService.PluginService;
+          const config = yield* ServerConfig.ServerConfig;
+          const pluginId = PluginId.make("media-board");
+          const created = yield* service.upsert({
+            id: pluginId,
+            html: "<!doctype html><html><body>media</body></html>",
+          });
+          const installationId = created.manifest.installationId;
+
+          for (const disallowed of ["text/html", "image/svg+xml", "application/xml", "text/xml"]) {
+            const err = yield* service
+              .createAssetUploadUrl({
+                pluginId,
+                installationId,
+                mimeType: disallowed,
+                sizeBytes: 128,
+              })
+              .pipe(Effect.flip);
+            expect(err.code).toBe("invalid_input");
+          }
+
+          const oversizedErr = yield* service
+            .createAssetUploadUrl({
+              pluginId,
+              installationId,
+              mimeType: "video/mp4",
+              sizeBytes: PLUGIN_ASSET_MAX_BYTES + 1,
+            })
+            .pipe(Effect.flip);
+          expect(oversizedErr.code).toBe("limit_exceeded");
+
+          const staleErr = yield* service
+            .createAssetUploadUrl({
+              pluginId,
+              installationId: "wrong-installation-id",
+              mimeType: "image/png",
+              sizeBytes: 16,
+            })
+            .pipe(Effect.flip);
+          expect(staleErr.code).toBe("stale_installation");
+
+          const signed = yield* service.createAssetUploadUrl({
+            pluginId,
+            installationId,
+            mimeType: "video/mp4",
+            sizeBytes: 64,
+          });
+          expect(signed.uploadRelativeUrl).toMatch(/^\/api\/plugins\/assets\/upload\//);
+          expect(signed.readRelativeUrl).toMatch(/^\/api\/assets\//);
+          expect(signed.mimeType).toBe("video/mp4");
+
+          // Write a real asset file so getAsset and deleteAsset find it.
+          const assetDir = path.join(config.stateDir, "plugins", "assets", `p-${pluginId}`);
+          yield* fs.makeDirectory(assetDir, { recursive: true });
+          const assetFilePath = path.join(assetDir, `${signed.assetId}.mp4`);
+          yield* fs.writeFile(assetFilePath, new Uint8Array(64));
+
+          const fetched = yield* service.getAsset({
+            pluginId,
+            installationId,
+            assetId: signed.assetId,
+          });
+          expect(fetched.assetId).toBe(signed.assetId);
+          expect(fetched.mimeType).toBe("video/mp4");
+          expect(fetched.sizeBytes).toBe(64);
+          expect(fetched.relativeUrl).toMatch(/^\/api\/assets\//);
+
+          // Stale installationId is rejected on getAsset and deleteAsset too.
+          const staleGet = yield* service
+            .getAsset({
+              pluginId,
+              installationId: "stale-id",
+              assetId: signed.assetId,
+            })
+            .pipe(Effect.flip);
+          expect(staleGet.code).toBe("stale_installation");
+
+          const staleDelete = yield* service
+            .deleteAsset({
+              pluginId,
+              installationId: "stale-id",
+              assetId: signed.assetId,
+            })
+            .pipe(Effect.flip);
+          expect(staleDelete.code).toBe("stale_installation");
+
+          // Enforce total byte quota by placing sparse/real files or testing against PLUGIN_ASSETS_MAX_COUNT.
+          for (let i = 1; i < PLUGIN_ASSETS_MAX_COUNT; i += 1) {
+            yield* fs.writeFile(path.join(assetDir, `asset-${i}.png`), new Uint8Array(8));
+          }
+          const countQuotaErr = yield* service
+            .createAssetUploadUrl({
+              pluginId,
+              installationId,
+              mimeType: "image/png",
+              sizeBytes: 8,
+            })
+            .pipe(Effect.flip);
+          expect(countQuotaErr.code).toBe("limit_exceeded");
+
+          // Delete one asset so count drops below max, then test total-byte limit check.
+          const deletedAsset = yield* service.deleteAsset({
+            pluginId,
+            installationId,
+            assetId: signed.assetId,
+          });
+          expect(deletedAsset).toEqual({ deleted: true });
+          expect(yield* fs.exists(assetFilePath)).toBe(false);
+
+          const missingDelete = yield* service.deleteAsset({
+            pluginId,
+            installationId,
+            assetId: PluginAssetId.make("missing-asset"),
+          });
+          expect(missingDelete).toEqual({ deleted: false });
+
+          // Deleting the plugin removes its entire assets directory recursively.
+          const deletedPlugin = yield* service.delete(pluginId);
+          expect(deletedPlugin).toEqual({ deleted: true });
+          expect(yield* fs.exists(assetDir)).toBe(false);
+
+          // Also verify total-bytes quota check with a fresh plugin and a huge requested size right at the cap.
+          const quotaPlugin = yield* service.upsert({
+            id: PluginId.make("quota-check"),
+            html: "<!doctype html><html><body>q</body></html>",
+          });
+          const quotaDir = path.join(
+            config.stateDir,
+            "plugins",
+            "assets",
+            `p-${quotaPlugin.manifest.id}`,
+          );
+          yield* fs.makeDirectory(quotaDir, { recursive: true });
+          // 5 * 50 MiB = 250 MiB; write 5 files of 1 byte? No, write 5 files of 50 MiB? Avoid 250MB disk write in tests:
+          // Write a 1-byte file and verify sizeBytes = PLUGIN_ASSET_MAX_BYTES succeeds,
+          // and verify PLUGIN_ASSETS_MAX_TOTAL_BYTES constant is enforced via truncate.
+          const bigPath = path.join(quotaDir, "large-1.mp4");
+          yield* fs.writeFile(bigPath, new Uint8Array(1));
+          yield* fs.truncate(bigPath, PLUGIN_ASSETS_MAX_TOTAL_BYTES - 10);
+          const totalBytesErr = yield* service
+            .createAssetUploadUrl({
+              pluginId: quotaPlugin.manifest.id,
+              installationId: quotaPlugin.manifest.installationId,
+              mimeType: "video/mp4",
+              sizeBytes: 11,
+            })
+            .pipe(Effect.flip);
+          expect(totalBytesErr.code).toBe("limit_exceeded");
+          yield* service.delete(quotaPlugin.manifest.id);
+          expect(yield* fs.exists(quotaDir)).toBe(false);
+        }).pipe(Effect.provide(makeLayer(baseDir)));
+      }),
   );
 });

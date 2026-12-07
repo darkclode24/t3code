@@ -3,6 +3,7 @@ import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import {
   BOT_INSTRUCTIONS_MAX_BYTES,
+  BOT_SKILLS_MAX_COUNT,
   BotId,
   botUtf8ByteLength,
   DEFAULT_MODEL_BY_PROVIDER,
@@ -13,12 +14,16 @@ import {
   type BotColor,
   type BotDefinition,
   type BotIcon,
+  type BotSkill,
+  type BotSkillSource,
   type BotSummary,
+  type DiscoverableBotSkill,
   type EnvironmentId,
   type ProviderOptionChoice,
 } from "@t3tools/contracts";
 import { getReasoningSelectDescriptor, getSelectableReasoningChoices } from "@t3tools/shared/model";
 import { T, useGT, useMessages, Var } from "gt-react";
+import { PlusIcon, XIcon } from "lucide-react";
 import { useEffect, useState } from "react";
 
 import { useStableCallback } from "~/hooks/useStableCallback";
@@ -33,6 +38,7 @@ import { EMPTY_SERVER_PROVIDERS, serverEnvironment } from "~/state/server";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
+import { CheckboxMark } from "../ui/checkbox";
 import {
   Dialog,
   DialogAction,
@@ -79,6 +85,20 @@ function buildDuplicateId(id: BotId): string {
   const maxBase = BOT_ID_MAX_CHARS - suffix.length;
   const base = id.slice(0, maxBase).replace(/-+$/g, "");
   return `${base || "bot"}${suffix}`;
+}
+
+function deriveCustomSkillName(rawPath: string): string {
+  const parts = rawPath
+    .trim()
+    .split(/[\\/]+/u)
+    .filter(Boolean);
+  const last = parts.at(-1) ?? "";
+  if (last.toLowerCase() === "skill.md") {
+    const parent = parts.at(-2);
+    if (parent) return parent.slice(0, 128);
+  }
+  const stem = last.replace(/\.md$/iu, "").trim();
+  return (stem || "skill").slice(0, 128);
 }
 
 function resolveBotReasoningChoices(
@@ -179,6 +199,13 @@ function BotEditorForm(props: {
   const [icon, setIcon] = useState<BotIcon>(() => props.sourceBot?.icon ?? "bot");
   const [color, setColor] = useState<BotColor>(() => props.sourceBot?.color ?? "blue");
   const [instructions, setInstructions] = useState("");
+  const [skills, setSkills] = useState<ReadonlyArray<BotSkill>>([]);
+  const [availableSkills, setAvailableSkills] = useState<ReadonlyArray<DiscoverableBotSkill>>([]);
+  const [loadingSkills, setLoadingSkills] = useState(true);
+  const [skillSearch, setSkillSearch] = useState("");
+  const [showCustomSkill, setShowCustomSkill] = useState(false);
+  const [customSkillPath, setCustomSkillPath] = useState("");
+  const [customSkillName, setCustomSkillName] = useState("");
   const [defaultProjectId, setDefaultProjectId] = useState<ProjectId | null>(
     () => props.sourceBot?.defaultProjectId ?? null,
   );
@@ -199,9 +226,12 @@ function BotEditorForm(props: {
 
   const readBot = useAtomCommand(botEnvironment.read, { reportFailure: false });
   const upsertBot = useAtomCommand(botEnvironment.upsert, { reportFailure: false });
+  const listSkills = useAtomCommand(botEnvironment.listSkills, { reportFailure: false });
   const readBotStable = useStableCallback(readBot);
+  const listSkillsStable = useStableCallback(listSkills);
   const applyLoadedBot = useStableCallback((bot: BotDefinition) => {
     setInstructions(bot.instructions);
+    setSkills(bot.skills ? [...bot.skills] : []);
     setDescription(bot.description);
     setIcon(bot.icon);
     setColor(bot.color);
@@ -239,6 +269,26 @@ function BotEditorForm(props: {
       cancelled = true;
     };
   }, [applyLoadedBot, gt, props.mode, readBotStable, sourceBotId, sourceEnvironmentId]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- loads discoverable skills for the target environment
+  useEffect(() => {
+    let cancelled = false;
+    void listSkillsStable({
+      environmentId: targetEnvironmentId,
+      input: {},
+    }).then((result) => {
+      if (cancelled) return;
+      setLoadingSkills(false);
+      if (result._tag === "Success") {
+        setAvailableSkills(result.value.skills);
+      } else {
+        setAvailableSkills([]);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [listSkillsStable, targetEnvironmentId]);
 
   const providers =
     useAtomValue(serverEnvironment.providersValueAtom(targetEnvironmentId)) ??
@@ -304,11 +354,73 @@ function BotEditorForm(props: {
 
   const handleEnvironmentChange = (nextEnvId: EnvironmentId) => {
     setTargetEnvironmentId(nextEnvId);
+    setLoadingSkills(true);
     setDefaultProjectId(null);
     setDefaultProviderInstanceId(null);
     setDefaultModel(null);
     setDefaultReasoningLevel(null);
     setSubmitError(null);
+  };
+
+  const selectedSkillPaths = new Set(skills.map((skill) => skill.path));
+  const atSkillLimit = skills.length >= BOT_SKILLS_MAX_COUNT;
+  const normalizedSkillQuery = skillSearch.trim().toLowerCase();
+  const filteredAvailableSkills =
+    normalizedSkillQuery.length === 0
+      ? availableSkills
+      : availableSkills.filter((skill) => {
+          const haystack = [
+            skill.name,
+            skill.displayName ?? "",
+            skill.description ?? "",
+            skill.path,
+          ]
+            .join(" ")
+            .toLowerCase();
+          return haystack.includes(normalizedSkillQuery);
+        });
+
+  const skillSourceLabel = (source: BotSkillSource) => {
+    switch (source) {
+      case "bot":
+        return gt`Bot`;
+      case "agents":
+        return gt`Agents`;
+      case "provider":
+        return gt`Provider`;
+    }
+  };
+
+  const handleToggleSkill = (skill: DiscoverableBotSkill) => {
+    setSubmitError(null);
+    if (selectedSkillPaths.has(skill.path)) {
+      setSkills((prev) => prev.filter((item) => item.path !== skill.path));
+      return;
+    }
+    if (atSkillLimit) return;
+    setSkills((prev) => [
+      ...prev,
+      {
+        name: skill.name,
+        ...(skill.description !== undefined ? { description: skill.description } : {}),
+        path: skill.path,
+      },
+    ]);
+  };
+
+  const handleRemoveSkill = (skillPath: string) => {
+    setSubmitError(null);
+    setSkills((prev) => prev.filter((item) => item.path !== skillPath));
+  };
+
+  const handleAddCustomSkill = () => {
+    const trimmedPath = customSkillPath.trim();
+    if (trimmedPath.length === 0 || atSkillLimit || selectedSkillPaths.has(trimmedPath)) return;
+    const resolvedName = customSkillName.trim().slice(0, 128) || deriveCustomSkillName(trimmedPath);
+    setSubmitError(null);
+    setSkills((prev) => [...prev, { name: resolvedName, path: trimmedPath }]);
+    setCustomSkillPath("");
+    setCustomSkillName("");
   };
 
   const handleSubmit = async () => {
@@ -324,6 +436,7 @@ function BotEditorForm(props: {
         icon,
         color,
         instructions,
+        skills: [...skills],
         defaultProjectId,
         defaultProviderInstanceId,
         defaultModel,
@@ -627,6 +740,149 @@ function BotEditorForm(props: {
             <p className="text-xs text-muted-foreground">
               <T>Edits apply to new threads.</T>
             </p>
+          </div>
+
+          <div className="space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <Label htmlFor="bot-editor-skills-search">
+                <T>Skills</T>
+              </Label>
+              <Badge variant="secondary" size="sm">
+                <T>
+                  <Var>{skills.length}</Var> / <Var>{BOT_SKILLS_MAX_COUNT}</Var>
+                </T>
+              </Badge>
+            </div>
+
+            {skills.length > 0 ? (
+              <div className="flex flex-wrap gap-1.5">
+                {skills.map((skill) => (
+                  <Badge key={skill.path} variant="secondary" size="sm">
+                    <span className="max-w-44 truncate">{skill.name}</span>
+                    <button
+                      type="button"
+                      disabled={props.saving || loadingDefinition}
+                      aria-label={gt`Remove skill ${skill.name}`}
+                      className="inline-flex items-center opacity-70 transition-opacity hover:opacity-100 disabled:pointer-events-none"
+                      onClick={() => handleRemoveSkill(skill.path)}
+                    >
+                      <XIcon className="size-3" aria-hidden />
+                    </button>
+                  </Badge>
+                ))}
+              </div>
+            ) : null}
+
+            <Input
+              id="bot-editor-skills-search"
+              size="sm"
+              placeholder={gt`Search available skills…`}
+              value={skillSearch}
+              disabled={props.saving || loadingDefinition}
+              onChange={(event) => setSkillSearch(event.target.value)}
+            />
+
+            <div className="max-h-36 overflow-y-auto rounded-md border border-border/60 divide-y divide-border/50">
+              {loadingSkills ? (
+                <p className="px-2.5 py-2 text-xs text-muted-foreground">
+                  <T>Loading skills…</T>
+                </p>
+              ) : filteredAvailableSkills.length === 0 ? (
+                <p className="px-2.5 py-2 text-xs text-muted-foreground">
+                  {availableSkills.length === 0 ? (
+                    <T>No discovered skills on this environment.</T>
+                  ) : (
+                    <T>No skills match your search.</T>
+                  )}
+                </p>
+              ) : (
+                filteredAvailableSkills.map((skill) => {
+                  const isSelected = selectedSkillPaths.has(skill.path);
+                  const isDisabled =
+                    props.saving || loadingDefinition || (!isSelected && atSkillLimit);
+                  return (
+                    <button
+                      key={skill.path}
+                      type="button"
+                      disabled={isDisabled}
+                      className="flex w-full items-start gap-2 px-2.5 py-1.5 text-left transition-colors hover:bg-accent/50 disabled:cursor-not-allowed disabled:opacity-50"
+                      onClick={() => handleToggleSkill(skill)}
+                    >
+                      <span className="pt-0.5">
+                        <CheckboxMark checked={isSelected} />
+                      </span>
+                      <span className="min-w-0 flex-1">
+                        <span className="flex items-center gap-1.5">
+                          <span className="truncate text-xs font-medium text-foreground">
+                            {skill.displayName ?? skill.name}
+                          </span>
+                          <Badge variant="outline" size="sm">
+                            {skillSourceLabel(skill.source)}
+                          </Badge>
+                        </span>
+                        {skill.description ? (
+                          <span className="block truncate text-xs text-muted-foreground">
+                            {skill.description}
+                          </span>
+                        ) : null}
+                      </span>
+                    </button>
+                  );
+                })
+              )}
+            </div>
+
+            <div className="space-y-1.5">
+              <Button
+                type="button"
+                variant="ghost"
+                size="xs"
+                disabled={props.saving || loadingDefinition}
+                onClick={() => setShowCustomSkill((prev) => !prev)}
+              >
+                <PlusIcon className="size-3.5" aria-hidden />
+                <T>Add custom path</T>
+              </Button>
+
+              {showCustomSkill ? (
+                <div className="grid grid-cols-1 gap-2 rounded-md border border-border/60 p-2 sm:grid-cols-[1fr_auto]">
+                  <div className="space-y-1.5">
+                    <Input
+                      size="sm"
+                      font="mono"
+                      placeholder={gt`/path/to/skill/SKILL.md or directory`}
+                      value={customSkillPath}
+                      disabled={props.saving || loadingDefinition || atSkillLimit}
+                      onChange={(event) => setCustomSkillPath(event.target.value)}
+                    />
+                    <Input
+                      size="sm"
+                      placeholder={gt`Optional display name`}
+                      value={customSkillName}
+                      disabled={props.saving || loadingDefinition || atSkillLimit}
+                      onChange={(event) => setCustomSkillName(event.target.value)}
+                    />
+                  </div>
+                  <div className="flex items-start">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={
+                        props.saving ||
+                        loadingDefinition ||
+                        atSkillLimit ||
+                        customSkillPath.trim().length === 0 ||
+                        selectedSkillPaths.has(customSkillPath.trim())
+                      }
+                      onClick={handleAddCustomSkill}
+                    >
+                      <T>Add</T>
+                    </Button>
+                  </div>
+                </div>
+              ) : null}
+            </div>
           </div>
 
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">

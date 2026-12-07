@@ -1,4 +1,8 @@
-import type { PluginPlacement, PluginStateBlob } from "@t3tools/contracts";
+import {
+  PLUGIN_ASSET_MAX_BYTES,
+  type PluginPlacement,
+  type PluginStateBlob,
+} from "@t3tools/contracts";
 
 import { injectMcpAppCsp, injectMcpAppDocumentBootstrap } from "./mcpApp.ts";
 import type { HtmlRenderTheme } from "./htmlRender.ts";
@@ -22,6 +26,17 @@ export type PluginBridgeSetStateResponse =
       readonly state: PluginStateBlob;
       readonly revision: number;
     }
+  | { readonly ok: false; readonly error: string };
+
+export type PluginBridgeAssetResponse =
+  | {
+      readonly ok: true;
+      readonly assetId: string;
+      readonly url: string;
+      readonly mimeType: string;
+      readonly sizeBytes: number;
+    }
+  | { readonly ok: true; readonly deleted: boolean }
   | { readonly ok: false; readonly error: string };
 
 export type PluginBridgeInboundMessage =
@@ -60,7 +75,33 @@ export type PluginBridgeInboundMessage =
       readonly shiftKey: boolean;
       readonly altKey: boolean;
     }
-  | { readonly t3Plugin: 1; readonly type: "heartbeatAck"; readonly id: string };
+  | { readonly t3Plugin: 1; readonly type: "heartbeatAck"; readonly id: string }
+  | {
+      readonly t3Plugin: 1;
+      readonly type: "wheel";
+      readonly deltaY: number;
+      readonly deltaMode: number;
+    }
+  | {
+      readonly t3Plugin: 1;
+      readonly type: "saveAsset";
+      readonly id: string;
+      readonly mimeType: string;
+      readonly name?: string | undefined;
+      readonly data: ArrayBuffer;
+    }
+  | {
+      readonly t3Plugin: 1;
+      readonly type: "getAssetUrl";
+      readonly id: string;
+      readonly assetId: string;
+    }
+  | {
+      readonly t3Plugin: 1;
+      readonly type: "deleteAsset";
+      readonly id: string;
+      readonly assetId: string;
+    };
 
 export type PluginBridgeOutboundMessage =
   | {
@@ -82,6 +123,12 @@ export type PluginBridgeOutboundMessage =
     }
   | {
       readonly t3Plugin: 1;
+      readonly type: "assetResult";
+      readonly id: string;
+      readonly result: PluginBridgeAssetResponse;
+    }
+  | {
+      readonly t3Plugin: 1;
       readonly type: "heartbeat";
       readonly id: string;
     };
@@ -93,6 +140,7 @@ export interface ComposePluginDocumentInput {
   readonly stateRevision: number;
   readonly placement: PluginPlacement;
   readonly theme: HtmlRenderTheme;
+  readonly assetOriginPrefix?: string | undefined;
 }
 
 const INLINE_JSON_ESCAPE_PATTERN = /[<>&\u2028\u2029]/g;
@@ -106,6 +154,7 @@ const INLINE_JSON_ESCAPES: Readonly<Record<string, string>> = {
 const LEADING_DOCTYPE_PATTERN = /^\s*<!doctype[^>]*>/i;
 const CSS_VAR_NAME_PATTERN = /^--[a-z0-9-]+$/i;
 const CSS_VAR_UNSAFE_PATTERN = /[;{}<>]/g;
+const ASSET_ORIGIN_PREFIX_PATTERN = /^https?:\/\/[^/\s]+\/api\/assets\/$/i;
 
 function safeInlineJson(value: unknown): string {
   const json = JSON.stringify(value);
@@ -174,7 +223,26 @@ function buildCss(nextTheme){
 function applyTheme(nextTheme){
   if(!nextTheme||typeof nextTheme!=="object")return;
   theme=clone(nextTheme);
-  document.documentElement.classList.toggle("dark",theme.appearance==="dark");
+  window.addEventListener("wheel",function(event){
+  if(!event||typeof event.deltaY!=="number"||!Number.isFinite(event.deltaY)||event.deltaY===0)return;
+  var deltaY=event.deltaY;
+  var root=document.scrollingElement||document.documentElement;
+  var el=event.target;
+  if(el&&el.nodeType!==1)el=el.parentElement;
+  while(el){
+    var oy=window.getComputedStyle?window.getComputedStyle(el).overflowY:"";
+    var scrollable=oy==="auto"||oy==="scroll"||(el===root&&oy!=="hidden"&&oy!=="clip");
+    if(scrollable&&el.scrollHeight>el.clientHeight){
+      if(deltaY<0&&el.scrollTop>0)return;
+      if(deltaY>0&&el.scrollTop+el.clientHeight<el.scrollHeight-1)return;
+    }
+    if(el===root)break;
+    el=el.parentElement;
+  }
+  host.postMessage({t3Plugin:1,type:"wheel",deltaY:deltaY,deltaMode:event.deltaMode===1||event.deltaMode===2?event.deltaMode:0},"*");
+},{passive:true});
+
+document.documentElement.classList.toggle("dark",theme.appearance==="dark");
   if(themeStyleEl)themeStyleEl.textContent=buildCss(theme);
   for(var i=0;i<themeListeners.length;i++){
     try{themeListeners[i](clone(theme));}catch(e){reportError(e);}
@@ -244,6 +312,13 @@ window.addEventListener("message",function(event){
       }
     }
     entry.resolve(clone(result));
+    return;
+  }
+  if(data.type==="assetResult"&&typeof data.id==="string"){
+    var assetEntry=pending[data.id];
+    if(!assetEntry)return;
+    delete pending[data.id];
+    assetEntry.resolve(clone(data.result));
   }
 });
 
@@ -280,6 +355,25 @@ window.addEventListener("keydown",function(event){
   window.addEventListener("keydown",forward);
   setTimeout(function(){window.removeEventListener("keydown",forward);});
 },true);
+
+window.addEventListener("wheel",function(event){
+  if(!event||typeof event.deltaY!=="number"||!Number.isFinite(event.deltaY)||event.deltaY===0)return;
+  var deltaY=event.deltaY;
+  var root=document.scrollingElement||document.documentElement;
+  var el=event.target;
+  if(el&&el.nodeType!==1)el=el.parentElement;
+  while(el){
+    var oy=window.getComputedStyle?window.getComputedStyle(el).overflowY:"";
+    var scrollable=oy==="auto"||oy==="scroll"||(el===root&&oy!=="hidden"&&oy!=="clip");
+    if(scrollable&&el.scrollHeight>el.clientHeight){
+      if(deltaY<0&&el.scrollTop>0)return;
+      if(deltaY>0&&el.scrollTop+el.clientHeight<el.scrollHeight-1)return;
+    }
+    if(el===root)break;
+    el=el.parentElement;
+  }
+  host.postMessage({t3Plugin:1,type:"wheel",deltaY:deltaY,deltaMode:event.deltaMode===1||event.deltaMode===2?event.deltaMode:0},"*");
+},{passive:true});
 
 document.documentElement.classList.toggle("dark",theme.appearance==="dark");
 
@@ -356,6 +450,51 @@ var api={
       var idx=themeListeners.indexOf(cb);
       if(idx>=0)themeListeners.splice(idx,1);
     };
+  },
+  saveAsset:function(fileOrBlob,opts){
+    if(typeof Blob==="undefined"||!(fileOrBlob instanceof Blob)){
+      return Promise.resolve({ok:false,error:"saveAsset expects a File or Blob."});
+    }
+    if(fileOrBlob.size<1){
+      return Promise.resolve({ok:false,error:"Asset cannot be empty."});
+    }
+    if(fileOrBlob.size>${PLUGIN_ASSET_MAX_BYTES}){
+      return Promise.resolve({ok:false,error:"Asset exceeds ${PLUGIN_ASSET_MAX_BYTES} bytes."});
+    }
+    var mimeType=(opts&&typeof opts.mimeType==="string"&&opts.mimeType.trim())||(typeof fileOrBlob.type==="string"&&fileOrBlob.type.trim())||"";
+    if(!mimeType){
+      return Promise.resolve({ok:false,error:"Asset MIME type is required."});
+    }
+    var name=(opts&&typeof opts.name==="string"&&opts.name.trim())||(typeof fileOrBlob.name==="string"&&fileOrBlob.name.trim())||undefined;
+    return fileOrBlob.arrayBuffer().then(function(buffer){
+      return new Promise(function(resolve){
+        var id="req-"+(++nextReqId);
+        pending[id]={resolve:resolve};
+        host.postMessage({t3Plugin:1,type:"saveAsset",id:id,mimeType:mimeType,name:name,data:buffer},"*",[buffer]);
+      });
+    },function(err){
+      return {ok:false,error:formatError(err)};
+    });
+  },
+  getAssetUrl:function(assetId){
+    if(typeof assetId!=="string"||!assetId.trim()){
+      return Promise.resolve({ok:false,error:"assetId is required."});
+    }
+    return new Promise(function(resolve){
+      var id="req-"+(++nextReqId);
+      pending[id]={resolve:resolve};
+      host.postMessage({t3Plugin:1,type:"getAssetUrl",id:id,assetId:assetId.trim()},"*");
+    });
+  },
+  deleteAsset:function(assetId){
+    if(typeof assetId!=="string"||!assetId.trim()){
+      return Promise.resolve({ok:false,error:"assetId is required."});
+    }
+    return new Promise(function(resolve){
+      var id="req-"+(++nextReqId);
+      pending[id]={resolve:resolve};
+      host.postMessage({t3Plugin:1,type:"deleteAsset",id:id,assetId:assetId.trim()},"*");
+    });
   }
 };
 Object.defineProperty(api,"placement",{value:placement,enumerable:true,writable:false,configurable:false});
@@ -366,9 +505,19 @@ host.postMessage({t3Plugin:1,type:"ready"},"*");
 
 export function composePluginDocument(input: ComposePluginDocumentInput): string {
   const bodyHtml = stripLeadingBomAndDoctype(input.html);
+  const validatedAssetPrefix =
+    typeof input.assetOriginPrefix === "string" &&
+    ASSET_ORIGIN_PREFIX_PATTERN.test(input.assetOriginPrefix)
+      ? input.assetOriginPrefix
+      : undefined;
   // Build CSP + document bootstrap on the 15-byte doctype prefix instead of scanning/copying 256 KiB HTML repeatedly.
   const bootstrapPrefix = injectMcpAppDocumentBootstrap(
-    injectMcpAppCsp("<!doctype html>", undefined),
+    injectMcpAppCsp(
+      "<!doctype html>",
+      validatedAssetPrefix !== undefined
+        ? { mediaResourceDomains: [validatedAssetPrefix] }
+        : undefined,
+    ),
     input.proofNonce,
   );
   const themeStyle = `<style id="t3-plugin-theme">${buildPluginThemeCss(input.theme)}</style>`;
@@ -482,6 +631,71 @@ export function parsePluginBridgeInbound(data: unknown): PluginBridgeInboundMess
         return undefined;
       }
       return { t3Plugin: 1, type: "heartbeatAck", id: record.id };
+    }
+    case "wheel": {
+      if (
+        typeof record.deltaY !== "number" ||
+        !Number.isFinite(record.deltaY) ||
+        (record.deltaMode !== 0 && record.deltaMode !== 1 && record.deltaMode !== 2)
+      ) {
+        return undefined;
+      }
+      return {
+        t3Plugin: 1,
+        type: "wheel",
+        deltaY: record.deltaY,
+        deltaMode: record.deltaMode,
+      };
+    }
+    case "saveAsset": {
+      if (typeof record.id !== "string" || record.id.length === 0 || record.id.length > 64) {
+        return undefined;
+      }
+      if (typeof record.mimeType !== "string") return undefined;
+      const mimeType = record.mimeType.trim();
+      if (mimeType.length === 0 || mimeType.length > 128) return undefined;
+      if (!(record.data instanceof ArrayBuffer)) return undefined;
+      if (record.data.byteLength < 1 || record.data.byteLength > PLUGIN_ASSET_MAX_BYTES) {
+        return undefined;
+      }
+      const name =
+        typeof record.name === "string" ? record.name.trim().slice(0, 255) || undefined : undefined;
+      return {
+        t3Plugin: 1,
+        type: "saveAsset",
+        id: record.id,
+        mimeType,
+        name,
+        data: record.data,
+      };
+    }
+    case "getAssetUrl": {
+      if (typeof record.id !== "string" || record.id.length === 0 || record.id.length > 64) {
+        return undefined;
+      }
+      if (typeof record.assetId !== "string") return undefined;
+      const assetId = record.assetId.trim();
+      if (assetId.length === 0 || assetId.length > 63) return undefined;
+      return {
+        t3Plugin: 1,
+        type: "getAssetUrl",
+        id: record.id,
+        assetId,
+      };
+    }
+    case "deleteAsset": {
+      if (typeof record.id !== "string" || record.id.length === 0 || record.id.length > 64) {
+        return undefined;
+      }
+      if (typeof record.assetId !== "string") return undefined;
+      const assetId = record.assetId.trim();
+      if (assetId.length === 0 || assetId.length > 63) return undefined;
+      return {
+        t3Plugin: 1,
+        type: "deleteAsset",
+        id: record.id,
+        assetId,
+      };
     }
     default:
       return undefined;

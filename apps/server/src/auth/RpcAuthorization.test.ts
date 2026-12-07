@@ -920,8 +920,10 @@ it.effect("enforces plugin and bot RPC scopes including bots.launch sign-out pro
       WS_METHODS.pluginsSubscribe,
       WS_METHODS.pluginsRead,
       WS_METHODS.pluginsReadState,
+      WS_METHODS.pluginsGetAssetUrl,
       WS_METHODS.botsSubscribe,
       WS_METHODS.botsRead,
+      WS_METHODS.botsListSkills,
     ]) {
       expect(requiredScopeForRpcMethod(method)).toBe(AuthOrchestrationReadScope);
     }
@@ -929,6 +931,8 @@ it.effect("enforces plugin and bot RPC scopes including bots.launch sign-out pro
       WS_METHODS.pluginsUpsert,
       WS_METHODS.pluginsDelete,
       WS_METHODS.pluginsSetState,
+      WS_METHODS.pluginsCreateAssetUploadUrl,
+      WS_METHODS.pluginsDeleteAsset,
       WS_METHODS.botsUpsert,
       WS_METHODS.botsDelete,
       WS_METHODS.botsRestoreStarter,

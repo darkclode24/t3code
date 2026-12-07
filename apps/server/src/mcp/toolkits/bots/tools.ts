@@ -1,9 +1,11 @@
 import {
+  BOT_SKILLS_MAX_COUNT,
   BotColor,
   BotDefinition,
   BotDegradedEntry,
   BotIcon,
   BotId,
+  BotSkill,
   BotSummary,
   MessageId,
   ModelSelection,
@@ -45,6 +47,9 @@ const BotTool = Tool.make("t3_bot", {
       Schema.NullOr(Schema.String.check(Schema.isMaxLength(64))),
     ),
     defaultProjectId: Schema.optionalKey(Schema.NullOr(ProjectId)),
+    skills: Schema.optionalKey(
+      Schema.Array(BotSkill).check(Schema.isMaxLength(BOT_SKILLS_MAX_COUNT)),
+    ),
   }),
   success: Schema.Struct({
     bots: Schema.optionalKey(Schema.Array(BotSummary)),

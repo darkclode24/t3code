@@ -167,6 +167,7 @@ import * as GuestShareService from "./guest/GuestShareService.ts";
 import * as PluginService from "./plugins/PluginService.ts";
 import * as BotsCatalogService from "./bots/BotsCatalogService.ts";
 import * as BotLaunchService from "./bots/BotLaunchService.ts";
+import { discoverAvailableBotSkills } from "./bots/botSkills.ts";
 import { BotOperationError } from "@t3tools/contracts";
 
 const isBotOperationError = Schema.is(BotOperationError);
@@ -2053,6 +2054,12 @@ export const layerWsRpc = (
       const plugins = yield* PluginService.PluginService;
       const botsCatalog = yield* BotsCatalogService.BotsCatalogService;
       const botLaunch = yield* BotLaunchService.BotLaunchService;
+      const botSkillsContext = yield* Effect.context<
+        | FileSystem.FileSystem
+        | Path.Path
+        | ServerConfig.ServerConfig
+        | ProviderRegistry.ProviderRegistry
+      >();
       const pullRequests = yield* PullRequestService.PullRequestService;
       const issues = yield* IssueService.IssueService;
       const threadIssues = yield* ThreadIssueService.ThreadIssueService;
@@ -4554,8 +4561,16 @@ export const layerWsRpc = (
         [WS_METHODS.pluginsSetState]: (input) => plugins.setState(input),
         [WS_METHODS.pluginsReportError]: (input) =>
           plugins.reportError({ ...input, callerKey: currentSessionId }),
+        [WS_METHODS.pluginsCreateAssetUploadUrl]: (input) => plugins.createAssetUploadUrl(input),
+        [WS_METHODS.pluginsGetAssetUrl]: (input) => plugins.getAsset(input),
+        [WS_METHODS.pluginsDeleteAsset]: (input) => plugins.deleteAsset(input),
         [WS_METHODS.botsSubscribe]: () => botsCatalog.subscribe(),
         [WS_METHODS.botsRead]: (input) => botsCatalog.read(input.botId),
+        [WS_METHODS.botsListSkills]: () =>
+          discoverAvailableBotSkills().pipe(
+            Effect.map((skills) => ({ skills })),
+            Effect.provide(botSkillsContext),
+          ),
         [WS_METHODS.botsUpsert]: (input) =>
           botsCatalog.upsert(input).pipe(Effect.map((bot) => ({ bot }))),
         [WS_METHODS.botsDelete]: (input) => botsCatalog.delete(input.botId),

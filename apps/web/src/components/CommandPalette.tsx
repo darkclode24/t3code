@@ -312,7 +312,7 @@ import { IssueGlyph } from "~/components/issue/issuePresentation";
 import { useThreadRouteTarget } from "../hooks/useThreadRouteTarget";
 import { threadRecentUse } from "@t3tools/shared/paletteSearch";
 import { SharedTooltipTrigger } from "./ui/shared-tooltip";
-import { findExistingBotThread, resolveBotLaunchProjectId } from "./bots/botPresentation";
+import { findReusableEmptyBotThread, resolveBotLaunchProjectId } from "./bots/botPresentation";
 import { BotIconGlyph } from "./bots/BotThreadBadge";
 import { PluginIconGlyph } from "./plugins/pluginIcons";
 import {
@@ -2036,7 +2036,7 @@ function OpenCommandPaletteDialog(props: {
       icon: renderBotIcon(bot.icon),
       disabled: !canLaunchBot,
       run: async () => {
-        const existing = findExistingBotThread(threads, environmentId, bot.id);
+        const existing = findReusableEmptyBotThread(threads, environmentId, bot.id);
         if (existing !== undefined) {
           await navigate({
             to: "/$environmentId/$threadId",

@@ -160,7 +160,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
             })) as { readonly code: string };
             expect(spoofErr.code).toBe("invalid_request");
 
-            // Full-access caller creates and updates a custom bot cleanly.
+            // Full-access caller creates and updates a custom bot cleanly (including skills).
             const created = (yield* callTool("t3_bot", threadCaller(fullAccessThreadId), {
               action: "create",
               botId: "code-reviewer",
@@ -168,11 +168,67 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
               description: "Reviews diffs",
               instructions: "Review every edge case.",
               defaultReasoningLevel: "high",
+              skills: [
+                {
+                  name: "security-audit",
+                  description: "Check auth and injection risks.",
+                  path: "/skills/security-audit/SKILL.md",
+                },
+              ],
             })) as {
-              readonly bot: { readonly id: string; readonly defaultReasoningLevel?: string };
+              readonly bot: {
+                readonly id: string;
+                readonly defaultReasoningLevel?: string;
+                readonly skillCount?: number;
+              };
             };
             expect(created.bot.id).toBe("code-reviewer");
             expect(created.bot.defaultReasoningLevel).toBe("high");
+            expect(created.bot.skillCount).toBe(1);
+            expect("skills" in created.bot).toBe(false);
+
+            const listedWithSkills = (yield* callTool("t3_bot", threadCaller(fullAccessThreadId), {
+              action: "list",
+              botId: "code-reviewer",
+            })) as {
+              readonly bot: {
+                readonly skills?: ReadonlyArray<{ readonly name: string; readonly path: string }>;
+              };
+            };
+            expect(listedWithSkills.bot.skills).toEqual([
+              {
+                name: "security-audit",
+                description: "Check auth and injection risks.",
+                path: "/skills/security-audit/SKILL.md",
+              },
+            ]);
+
+            const updated = (yield* callTool("t3_bot", threadCaller(fullAccessThreadId), {
+              action: "update",
+              botId: "code-reviewer",
+              skills: [
+                {
+                  name: "perf-audit",
+                  path: "/skills/perf-audit/SKILL.md",
+                },
+              ],
+            })) as { readonly bot: { readonly skillCount?: number } };
+            expect(updated.bot.skillCount).toBe(1);
+
+            const afterUpdate = (yield* callTool("t3_bot", threadCaller(fullAccessThreadId), {
+              action: "list",
+              botId: "code-reviewer",
+            })) as {
+              readonly bot: {
+                readonly skills?: ReadonlyArray<{ readonly name: string; readonly path: string }>;
+              };
+            };
+            expect(afterUpdate.bot.skills).toEqual([
+              {
+                name: "perf-audit",
+                path: "/skills/perf-audit/SKILL.md",
+              },
+            ]);
 
             // Supervised thread cannot escalate runtimeMode when calling t3_bot_launch.
             const escalated = (yield* callTool("t3_bot_launch", threadCaller(supervisedThreadId), {

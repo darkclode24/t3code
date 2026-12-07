@@ -39,7 +39,7 @@ import { useSidebarMobile } from "../ui/sidebar";
 import { toastManager } from "../ui/toast";
 import { BotEditorDialog, type BotEditorMode } from "./BotEditorDialog";
 import {
-  findExistingBotThread,
+  findReusableEmptyBotThread,
   getBotColorStyle,
   resolveBotLaunchProjectId,
 } from "./botPresentation";
@@ -148,7 +148,11 @@ function SidebarBotRow(props: {
   const handleLaunch = async (forceNew = false) => {
     if (launchingRef.current) return;
     if (!forceNew) {
-      const existing = findExistingBotThread(readThreadShells(), props.environmentId, props.bot.id);
+      const existing = findReusableEmptyBotThread(
+        readThreadShells(),
+        props.environmentId,
+        props.bot.id,
+      );
       if (existing !== undefined) {
         if (isMobile) setOpenMobile(false);
         void navigate({

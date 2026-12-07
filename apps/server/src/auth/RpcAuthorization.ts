@@ -269,8 +269,10 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.pluginsSubscribe]: AuthOrchestrationReadScope,
   [WS_METHODS.pluginsRead]: AuthOrchestrationReadScope,
   [WS_METHODS.pluginsReadState]: AuthOrchestrationReadScope,
+  [WS_METHODS.pluginsGetAssetUrl]: AuthOrchestrationReadScope,
   [WS_METHODS.botsSubscribe]: AuthOrchestrationReadScope,
   [WS_METHODS.botsRead]: AuthOrchestrationReadScope,
+  [WS_METHODS.botsListSkills]: AuthOrchestrationReadScope,
 } as const satisfies Readonly<Record<WsRpcMethod, AuthEnvironmentScope>>;
 
 export function requiredScopeForRpcMethod(method: string): AuthEnvironmentScope {

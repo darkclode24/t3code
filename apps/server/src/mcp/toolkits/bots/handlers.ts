@@ -103,6 +103,7 @@ export const layer = McpToolAccess.toLayer(BotsToolkit, {
                 ...(params.defaultProjectId === undefined
                   ? {}
                   : { defaultProjectId: params.defaultProjectId }),
+                ...(params.skills === undefined ? {} : { skills: params.skills }),
               },
               { beforeCommit },
             )
@@ -133,6 +134,7 @@ export const layer = McpToolAccess.toLayer(BotsToolkit, {
               ...(params.defaultProjectId === undefined
                 ? {}
                 : { defaultProjectId: params.defaultProjectId }),
+              ...(params.skills === undefined ? {} : { skills: params.skills }),
             },
             { beforeCommit },
           )

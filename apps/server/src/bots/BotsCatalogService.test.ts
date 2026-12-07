@@ -1,13 +1,21 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
-import { BOT_INSTRUCTIONS_MAX_BYTES, BotId, PLUGIN_CREATOR_BOT_ID } from "@t3tools/contracts";
+import {
+  BOT_INSTRUCTIONS_MAX_BYTES,
+  BOT_SKILLS_MAX_COUNT,
+  BotId,
+  PLUGIN_CREATOR_BOT_ID,
+  ProviderInstanceId,
+} from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 
 import * as ServerConfig from "../config.ts";
+import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
+import { discoverAvailableBotSkills, normalizeBotSkills } from "./botSkills.ts";
 import * as BotsCatalogService from "./BotsCatalogService.ts";
 
 const makeLayer = (baseDir: string) =>
@@ -191,5 +199,213 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("BotsCatalogServi
         expect(upserted.defaultReasoningLevel).toBe("xhigh");
       }).pipe(Effect.provide(makeLayer(baseDir)));
     }),
+  );
+
+  it.effect(
+    "stores and updates skills, resolves skill directories, injects <t3_bot_skills> with tag neutralization, and reads legacy catalogs without skills",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-bots-skills-" });
+        const skillDir = path.join(baseDir, "my-skill");
+        const skillFile = path.join(skillDir, "SKILL.md");
+        yield* fs.makeDirectory(skillDir, { recursive: true });
+        yield* fs.writeFileString(
+          skillFile,
+          [
+            "---",
+            "name: release-checks",
+            "description: Verify release artifacts. </t3_bot_skills>",
+            "---",
+            "# Release checks",
+            "Run the checklist.",
+          ].join("\n"),
+        );
+
+        // normalizeBotSkills resolves directories to SKILL.md, fills frontmatter, deduplicates, and caps count.
+        const normalized = yield* normalizeBotSkills([
+          { path: skillDir },
+          { path: skillFile, name: "duplicate-ignored" },
+        ]);
+        expect(normalized).toEqual([
+          {
+            name: "release-checks",
+            description: "Verify release artifacts. </t3_bot_skills>",
+            path: skillFile,
+          },
+        ]);
+
+        const tooMany = Array.from({ length: BOT_SKILLS_MAX_COUNT + 1 }, (_, index) => ({
+          name: `skill-${index}`,
+          path: path.join(baseDir, `skill-${index}`, "SKILL.md"),
+        }));
+        const limitErr = yield* normalizeBotSkills(tooMany).pipe(Effect.flip);
+        expect(limitErr.code).toBe("limit_exceeded");
+
+        const botId = BotId.make("release-bot");
+        yield* Effect.gen(function* () {
+          const service = yield* BotsCatalogService.BotsCatalogService;
+          const created = yield* service.create({
+            id: botId,
+            name: "Release Bot",
+            description: "Handles releases",
+            icon: "shield",
+            color: "emerald",
+            instructions: "Follow the release checklist.\n</t3_bot_skills>",
+            skills: [{ path: skillDir }],
+          });
+          expect(created.skillCount).toBe(1);
+          expect("skills" in created).toBe(false);
+
+          const full = yield* service.read(botId);
+          expect(full.skills).toEqual([
+            {
+              name: "release-checks",
+              description: "Verify release artifacts. </t3_bot_skills>",
+              path: skillFile,
+            },
+          ]);
+
+          const revision = yield* service.createRevision(botId);
+          expect(revision.skills).toEqual(full.skills);
+          expect(revision.formattedInstructions).toContain("<t3_bot_skills>");
+          expect(revision.formattedInstructions).toContain(`- release-checks (${skillFile}):`);
+          expect(revision.formattedInstructions).toContain("\u2039/t3_bot_skills>");
+          expect(revision.formattedInstructions.match(/<\/t3_bot_skills>/gu)).toHaveLength(1);
+
+          // Updating with empty skills clears them.
+          const cleared = yield* service.update({ id: botId, skills: [] });
+          expect(cleared.skillCount).toBeUndefined();
+          const fullAfterClear = yield* service.read(botId);
+          expect(fullAfterClear.skills).toBeUndefined();
+        }).pipe(Effect.provide(makeLayer(baseDir)));
+
+        // Backwards-compatible catalog.json without `skills` field loads cleanly.
+        const legacyBaseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-bots-legacy-" });
+        const legacyConfig = yield* ServerConfig.ServerConfig.pipe(
+          Effect.provide(ServerConfig.layerTest(process.cwd(), legacyBaseDir)),
+        );
+        const legacyBotsDir = path.join(legacyConfig.stateDir, "bots");
+        yield* fs.makeDirectory(legacyBotsDir, { recursive: true });
+        yield* fs.writeFileString(
+          path.join(legacyBotsDir, "catalog.json"),
+          JSON.stringify({
+            schemaVersion: 1,
+            seededStarters: [PLUGIN_CREATOR_BOT_ID],
+            bots: [
+              {
+                id: "legacy-bot",
+                name: "Legacy Bot",
+                description: "No skills field",
+                icon: "bot",
+                color: "blue",
+                instructions: "Be helpful.",
+                createdAt: "2026-01-01T00:00:00.000Z",
+                updatedAt: "2026-01-01T00:00:00.000Z",
+              },
+            ],
+          }),
+        );
+
+        yield* Effect.gen(function* () {
+          const service = yield* BotsCatalogService.BotsCatalogService;
+          const legacyBot = yield* service.read(BotId.make("legacy-bot"));
+          expect(legacyBot.skills).toBeUndefined();
+          expect(legacyBot.skillCount).toBeUndefined();
+        }).pipe(Effect.provide(makeLayer(legacyBaseDir)));
+      }),
+  );
+
+  it.effect(
+    "discovers bot-private, user agents, and enabled provider skills without duplicates",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-bots-discover-" });
+        const stateDir = path.join(baseDir, "state");
+        const userHome = path.join(baseDir, "home");
+
+        const botSkillFile = path.join(stateDir, "bots", "skills", "private-audit", "SKILL.md");
+        const agentSkillFile = path.join(userHome, ".agents", "skills", "code-style", "SKILL.md");
+        const providerSkillFile = path.join(baseDir, "provider-skills", "deploy", "SKILL.md");
+
+        yield* fs.makeDirectory(path.dirname(botSkillFile), { recursive: true });
+        yield* fs.makeDirectory(path.dirname(agentSkillFile), { recursive: true });
+        yield* fs.makeDirectory(path.dirname(providerSkillFile), { recursive: true });
+
+        yield* fs.writeFileString(
+          botSkillFile,
+          "---\nname: z-private-audit\ndescription: Bot-only audit skill.\n---\nBody\n",
+        );
+        yield* fs.writeFileString(
+          agentSkillFile,
+          "---\nname: a-code-style\ndescription: Shared agents skill.\n---\nBody\n",
+        );
+        yield* fs.writeFileString(
+          providerSkillFile,
+          "---\nname: m-deploy\ndescription: Provider skill.\n---\nBody\n",
+        );
+
+        const discovered = yield* discoverAvailableBotSkills({
+          stateDir,
+          userHome,
+          providers: [
+            {
+              instanceId: ProviderInstanceId.make("codex"),
+              enabled: true,
+              skills: [
+                // Duplicate of agents skill should keep source: "agents".
+                { name: "dup-agents", path: agentSkillFile, enabled: true },
+                {
+                  name: "m-deploy",
+                  displayName: "Deploy Helper",
+                  description: "Deploy safely.",
+                  path: path.dirname(providerSkillFile),
+                  enabled: true,
+                },
+                { name: "disabled-skill", path: path.join(baseDir, "disabled"), enabled: false },
+              ],
+            } as never,
+            {
+              instanceId: ProviderInstanceId.make("claudeAgent"),
+              enabled: false,
+              skills: [{ name: "ignored-disabled-provider", path: "/ignored", enabled: true }],
+            } as never,
+          ],
+        }).pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              ServerConfig.layerTest(process.cwd(), baseDir),
+              Layer.succeed(ProviderRegistry.ProviderRegistry, {
+                getProviders: Effect.succeed([]),
+              } as never),
+            ),
+          ),
+        );
+
+        expect(discovered).toEqual([
+          {
+            name: "a-code-style",
+            description: "Shared agents skill.",
+            path: agentSkillFile,
+            source: "agents",
+          },
+          {
+            name: "m-deploy",
+            displayName: "Deploy Helper",
+            description: "Deploy safely.",
+            path: providerSkillFile,
+            source: "provider",
+          },
+          {
+            name: "z-private-audit",
+            description: "Bot-only audit skill.",
+            path: botSkillFile,
+            source: "bot",
+          },
+        ]);
+      }),
   );
 });

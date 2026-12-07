@@ -320,6 +320,57 @@ describe("parsePluginBridgeInbound", () => {
     expect(parsePluginBridgeInbound({ t3Plugin: 1, type: "keydown", key: "k" })).toBeUndefined();
   });
 
+  it("validates wheel messages", () => {
+    expect(
+      parsePluginBridgeInbound({ t3Plugin: 1, type: "wheel", deltaY: 120, deltaMode: 0 }),
+    ).toEqual({
+      t3Plugin: 1,
+      type: "wheel",
+      deltaY: 120,
+      deltaMode: 0,
+    });
+    expect(
+      parsePluginBridgeInbound({ t3Plugin: 1, type: "wheel", deltaY: -3, deltaMode: 1 }),
+    ).toEqual({
+      t3Plugin: 1,
+      type: "wheel",
+      deltaY: -3,
+      deltaMode: 1,
+    });
+    expect(
+      parsePluginBridgeInbound({ t3Plugin: 1, type: "wheel", deltaY: 1, deltaMode: 2 }),
+    ).toEqual({
+      t3Plugin: 1,
+      type: "wheel",
+      deltaY: 1,
+      deltaMode: 2,
+    });
+
+    expect(
+      parsePluginBridgeInbound({ t3Plugin: 1, type: "wheel", deltaY: Number.NaN, deltaMode: 0 }),
+    ).toBeUndefined();
+    expect(
+      parsePluginBridgeInbound({
+        t3Plugin: 1,
+        type: "wheel",
+        deltaY: Number.POSITIVE_INFINITY,
+        deltaMode: 0,
+      }),
+    ).toBeUndefined();
+    expect(
+      parsePluginBridgeInbound({ t3Plugin: 1, type: "wheel", deltaY: "120", deltaMode: 0 }),
+    ).toBeUndefined();
+    expect(
+      parsePluginBridgeInbound({ t3Plugin: 1, type: "wheel", deltaY: 120, deltaMode: 3 }),
+    ).toBeUndefined();
+    expect(
+      parsePluginBridgeInbound({ t3Plugin: 1, type: "wheel", deltaY: 120, deltaMode: -1 }),
+    ).toBeUndefined();
+    expect(
+      parsePluginBridgeInbound({ t3Plugin: 1, type: "wheel", deltaY: 120, deltaMode: "0" }),
+    ).toBeUndefined();
+  });
+
   it("rejects invalid and malformed inputs", () => {
     expect(parsePluginBridgeInbound(null)).toBeUndefined();
     expect(parsePluginBridgeInbound(undefined)).toBeUndefined();
@@ -329,5 +380,121 @@ describe("parsePluginBridgeInbound", () => {
     expect(parsePluginBridgeInbound({ t3Plugin: "1", type: "ready" })).toBeUndefined();
     expect(parsePluginBridgeInbound({ t3Plugin: 1, type: 42 })).toBeUndefined();
     expect(parsePluginBridgeInbound({ t3Plugin: 1, type: "unknown" })).toBeUndefined();
+  });
+
+  it("validates saveAsset, getAssetUrl, and deleteAsset messages", () => {
+    const buffer = new Uint8Array([1, 2, 3, 4]).buffer;
+    expect(
+      parsePluginBridgeInbound({
+        t3Plugin: 1,
+        type: "saveAsset",
+        id: "req-1",
+        mimeType: "video/mp4",
+        name: "clip.mp4",
+        data: buffer,
+      }),
+    ).toEqual({
+      t3Plugin: 1,
+      type: "saveAsset",
+      id: "req-1",
+      mimeType: "video/mp4",
+      name: "clip.mp4",
+      data: buffer,
+    });
+    expect(
+      parsePluginBridgeInbound({
+        t3Plugin: 1,
+        type: "saveAsset",
+        id: "req-2",
+        mimeType: "image/png",
+        data: new ArrayBuffer(0),
+      }),
+    ).toBeUndefined();
+    expect(
+      parsePluginBridgeInbound({
+        t3Plugin: 1,
+        type: "saveAsset",
+        id: "req-3",
+        mimeType: "image/png",
+        data: "not-a-buffer",
+      }),
+    ).toBeUndefined();
+
+    expect(
+      parsePluginBridgeInbound({
+        t3Plugin: 1,
+        type: "getAssetUrl",
+        id: "req-4",
+        assetId: "asset-123",
+      }),
+    ).toEqual({
+      t3Plugin: 1,
+      type: "getAssetUrl",
+      id: "req-4",
+      assetId: "asset-123",
+    });
+    expect(
+      parsePluginBridgeInbound({
+        t3Plugin: 1,
+        type: "deleteAsset",
+        id: "req-5",
+        assetId: "asset-123",
+      }),
+    ).toEqual({
+      t3Plugin: 1,
+      type: "deleteAsset",
+      id: "req-5",
+      assetId: "asset-123",
+    });
+    expect(
+      parsePluginBridgeInbound({
+        t3Plugin: 1,
+        type: "getAssetUrl",
+        id: "req-6",
+        assetId: "   ",
+      }),
+    ).toBeUndefined();
+  });
+
+  it("appends validated assetOriginPrefix only to img-src and media-src in CSP", () => {
+    const allowedPrefix = "http://127.0.0.1:3773/api/assets/";
+    const doc = composePluginDocument({
+      html: "<p>Media</p>",
+      proofNonce: "nonce-media",
+      initialState: {},
+      stateRevision: 0,
+      placement: "floating",
+      theme: DARK_THEME,
+      assetOriginPrefix: allowedPrefix,
+    });
+
+    const cspMatch = /content="([^"]+)"/.exec(doc);
+    expect(cspMatch).not.toBeNull();
+    const csp = cspMatch![1]!;
+    expect(csp).toContain(`img-src data: blob: ${allowedPrefix}`);
+    expect(csp).toContain(`media-src data: blob: ${allowedPrefix}`);
+    expect(csp).toContain("connect-src 'none'");
+    expect(csp).toContain("script-src 'unsafe-inline';");
+    expect(csp).toContain("frame-src blob:;");
+
+    // Invalid or injection-attempt prefixes are ignored.
+    for (const invalid of [
+      "https://evil.example/other/",
+      "http://127.0.0.1:3773/api/assets/; script-src *",
+      "javascript:alert(1)",
+    ]) {
+      const rejectedDoc = composePluginDocument({
+        html: "<p>Media</p>",
+        proofNonce: "nonce-media-bad",
+        initialState: {},
+        stateRevision: 0,
+        placement: "floating",
+        theme: DARK_THEME,
+        assetOriginPrefix: invalid,
+      });
+      expect(rejectedDoc).not.toContain(invalid);
+      expect(rejectedDoc).toContain("img-src data: blob:;");
+      expect(rejectedDoc).toContain("media-src data: blob:;");
+    }
   });
 });

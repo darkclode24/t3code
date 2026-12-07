@@ -74,6 +74,12 @@ import {
   PluginsReadStateInput,
   PluginsReportErrorInput,
   PluginsReportErrorResult,
+  PluginsCreateAssetUploadUrlInput,
+  PluginsCreateAssetUploadUrlResult,
+  PluginsGetAssetUrlInput,
+  PluginsGetAssetUrlResult,
+  PluginsDeleteAssetInput,
+  PluginsDeleteAssetResult,
   PluginsSetStateInput,
   PluginsSetStateResult,
   PluginsUpsertInput,
@@ -85,6 +91,7 @@ import {
   BotOperationError,
   BotsDeleteInput,
   BotsDeleteResult,
+  BotsListSkillsResult,
   BotsReadInput,
   BotsRestoreStarterResult,
   BotsUpsertInput,
@@ -823,6 +830,9 @@ export const WS_METHODS = {
   pluginsDelete: "plugins.delete",
   pluginsSetState: "plugins.setState",
   pluginsReportError: "plugins.reportError",
+  pluginsCreateAssetUploadUrl: "plugins.createAssetUploadUrl",
+  pluginsGetAssetUrl: "plugins.getAssetUrl",
+  pluginsDeleteAsset: "plugins.deleteAsset",
 
   botsSubscribe: "bots.subscribe",
   botsRead: "bots.read",
@@ -830,6 +840,7 @@ export const WS_METHODS = {
   botsDelete: "bots.delete",
   botsRestoreStarter: "bots.restoreStarter",
   botsLaunch: "bots.launch",
+  botsListSkills: "bots.listSkills",
 } as const;
 
 const WsServerUpsertKeybindingRpc = Rpc.make(WS_METHODS.serverUpsertKeybinding, {
@@ -2765,6 +2776,24 @@ const WsPluginsReportErrorRpc = Rpc.make(WS_METHODS.pluginsReportError, {
   error: Schema.Union([PluginOperationError, EnvironmentAuthorizationError]),
 });
 
+const WsPluginsCreateAssetUploadUrlRpc = Rpc.make(WS_METHODS.pluginsCreateAssetUploadUrl, {
+  payload: PluginsCreateAssetUploadUrlInput,
+  success: PluginsCreateAssetUploadUrlResult,
+  error: Schema.Union([PluginOperationError, EnvironmentAuthorizationError]),
+});
+
+const WsPluginsGetAssetUrlRpc = Rpc.make(WS_METHODS.pluginsGetAssetUrl, {
+  payload: PluginsGetAssetUrlInput,
+  success: PluginsGetAssetUrlResult,
+  error: Schema.Union([PluginOperationError, EnvironmentAuthorizationError]),
+});
+
+const WsPluginsDeleteAssetRpc = Rpc.make(WS_METHODS.pluginsDeleteAsset, {
+  payload: PluginsDeleteAssetInput,
+  success: PluginsDeleteAssetResult,
+  error: Schema.Union([PluginOperationError, EnvironmentAuthorizationError]),
+});
+
 const WsBotsSubscribeRpc = Rpc.make(WS_METHODS.botsSubscribe, {
   payload: Schema.Struct({}),
   success: BotCatalogSnapshot,
@@ -2804,6 +2833,12 @@ const WsBotsLaunchRpc = Rpc.make(WS_METHODS.botsLaunch, {
     OrchestrationV2ThreadLaunchError,
     EnvironmentAuthorizationError,
   ]),
+});
+
+const WsBotsListSkillsRpc = Rpc.make(WS_METHODS.botsListSkills, {
+  payload: Schema.Struct({}),
+  success: BotsListSkillsResult,
+  error: Schema.Union([BotOperationError, EnvironmentAuthorizationError]),
 });
 
 export class RpcScopeAuthorization extends RpcMiddleware.Service<RpcScopeAuthorization>()(
@@ -3070,12 +3105,16 @@ export const WsRpcGroup = RpcGroup.make(
   WsPluginsDeleteRpc,
   WsPluginsSetStateRpc,
   WsPluginsReportErrorRpc,
+  WsPluginsCreateAssetUploadUrlRpc,
+  WsPluginsGetAssetUrlRpc,
+  WsPluginsDeleteAssetRpc,
   WsBotsSubscribeRpc,
   WsBotsReadRpc,
   WsBotsUpsertRpc,
   WsBotsDeleteRpc,
   WsBotsRestoreStarterRpc,
   WsBotsLaunchRpc,
+  WsBotsListSkillsRpc,
   WsOrchestrationV2DispatchCommandRpc,
   WsOrchestrationV2GetWorkflowScriptRpc,
   WsOrchestrationV2GetNativeChildWorkRpc,

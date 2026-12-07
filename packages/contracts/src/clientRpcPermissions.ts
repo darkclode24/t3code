@@ -117,6 +117,8 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.pluginsDelete]: AuthSettingsWriteScope,
   [WS_METHODS.pluginsSetState]: AuthSettingsWriteScope,
   [WS_METHODS.pluginsReportError]: AuthOrchestrationOperateScope,
+  [WS_METHODS.pluginsCreateAssetUploadUrl]: AuthSettingsWriteScope,
+  [WS_METHODS.pluginsDeleteAsset]: AuthSettingsWriteScope,
   [WS_METHODS.botsUpsert]: AuthSettingsWriteScope,
   [WS_METHODS.botsDelete]: AuthSettingsWriteScope,
   [WS_METHODS.botsRestoreStarter]: AuthSettingsWriteScope,

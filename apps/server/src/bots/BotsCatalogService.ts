@@ -13,6 +13,7 @@ import {
   type BotColor,
   type BotDegradedEntry,
   type BotIcon,
+  type BotSkill,
   type ProjectId,
   type ProviderInstanceId,
   botUtf8ByteLength,
@@ -31,6 +32,7 @@ import * as Stream from "effect/Stream";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 
 import * as ServerConfig from "../config.ts";
+import { normalizeBotSkills, type RawBotSkillInput } from "./botSkills.ts";
 import { formatBotThreadInstructions } from "./botThreadInstructions.ts";
 import { makePluginCreatorStarterBot } from "./pluginCreatorStarter.ts";
 
@@ -58,8 +60,11 @@ function compareIsoStrings(a: string, b: string): number {
 }
 
 function toBotSummary(bot: BotDefinition): BotSummary {
-  const { instructions: _instructions, ...summary } = bot;
-  return summary;
+  const { instructions: _instructions, skills, skillCount: _skillCount, ...summary } = bot;
+  return {
+    ...summary,
+    ...(skills !== undefined && skills.length > 0 ? { skillCount: skills.length } : {}),
+  };
 }
 
 function resolveOptionalDefault<T>(
@@ -96,6 +101,7 @@ export interface BotCreateInput {
   readonly defaultModel?: string | undefined;
   readonly defaultReasoningLevel?: string | undefined;
   readonly defaultProjectId?: ProjectId | undefined;
+  readonly skills?: ReadonlyArray<RawBotSkillInput> | undefined;
 }
 
 export interface BotUpdateInput {
@@ -109,6 +115,7 @@ export interface BotUpdateInput {
   readonly defaultModel?: string | null | undefined;
   readonly defaultReasoningLevel?: string | null | undefined;
   readonly defaultProjectId?: ProjectId | null | undefined;
+  readonly skills?: ReadonlyArray<RawBotSkillInput> | undefined;
 }
 
 export class BotsCatalogService extends Context.Service<
@@ -227,6 +234,16 @@ const make = Effect.gen(function* () {
       Effect.provideService(Path.Path, path),
     );
 
+  const normalizeSkillsInput = (
+    rawSkills: ReadonlyArray<RawBotSkillInput> | undefined,
+  ): Effect.Effect<ReadonlyArray<BotSkill> | undefined, BotOperationError> =>
+    rawSkills === undefined
+      ? Effect.undefined
+      : normalizeBotSkills(rawSkills).pipe(
+          Effect.provideService(FileSystem.FileSystem, fs),
+          Effect.provideService(Path.Path, path),
+        );
+
   const persistCatalogPayloadRaw = (payload: BotCatalogFile) =>
     writeAtomically(catalogPath, `${encodeUnknownJson(payload)}\n`);
 
@@ -288,6 +305,7 @@ const make = Effect.gen(function* () {
     readonly defaultModel?: string | null | undefined;
     readonly defaultReasoningLevel?: string | null | undefined;
     readonly defaultProjectId?: ProjectId | null | undefined;
+    readonly skills?: ReadonlyArray<BotSkill> | undefined;
     readonly nowIso: string;
   }): BotDefinition => {
     const defaultProviderInstanceId = resolveOptionalDefault(
@@ -303,6 +321,9 @@ const make = Effect.gen(function* () {
       input.defaultProjectId,
       input.existing?.defaultProjectId,
     );
+    const resolvedSkills = input.skills !== undefined ? input.skills : input.existing?.skills;
+    const skills =
+      resolvedSkills !== undefined && resolvedSkills.length > 0 ? resolvedSkills : undefined;
     return {
       id: input.id,
       name: input.name,
@@ -316,6 +337,7 @@ const make = Effect.gen(function* () {
       ...(defaultModel !== undefined ? { defaultModel } : {}),
       ...(defaultReasoningLevel !== undefined ? { defaultReasoningLevel } : {}),
       ...(defaultProjectId !== undefined ? { defaultProjectId } : {}),
+      ...(skills !== undefined ? { skills } : {}),
       instructions: input.instructions,
       createdAt: input.existing?.createdAt ?? input.nowIso,
       updatedAt: input.nowIso,
@@ -404,6 +426,7 @@ const make = Effect.gen(function* () {
   ) {
     const botId = yield* validateBotId(input.id);
     yield* validateInstructionsSize(input.instructions);
+    const normalizedSkills = yield* normalizeSkillsInput(input.skills);
     return yield* catalogLock.withPermits(1)(
       Effect.gen(function* () {
         if (guard?.beforeCommit) {
@@ -435,6 +458,7 @@ const make = Effect.gen(function* () {
           defaultModel: input.defaultModel,
           defaultReasoningLevel: input.defaultReasoningLevel,
           defaultProjectId: input.defaultProjectId,
+          skills: normalizedSkills,
           nowIso,
         });
         yield* persistCatalogPayload(buildCandidatePayload(nextBot));
@@ -456,6 +480,7 @@ const make = Effect.gen(function* () {
   ) {
     const botId = yield* validateBotId(input.id);
     yield* validateInstructionsSize(input.instructions);
+    const normalizedSkills = yield* normalizeSkillsInput(input.skills);
     return yield* catalogLock.withPermits(1)(
       Effect.gen(function* () {
         if (guard?.beforeCommit) {
@@ -492,6 +517,7 @@ const make = Effect.gen(function* () {
             defaultModel: input.defaultModel,
             defaultReasoningLevel: input.defaultReasoningLevel,
             defaultProjectId: input.defaultProjectId,
+            skills: normalizedSkills,
             nowIso,
           }),
         ).pipe(
@@ -524,6 +550,7 @@ const make = Effect.gen(function* () {
     if (input.instructions !== undefined) {
       yield* validateInstructionsSize(input.instructions);
     }
+    const normalizedSkills = yield* normalizeSkillsInput(input.skills);
     return yield* catalogLock.withPermits(1)(
       Effect.gen(function* () {
         if (guard?.beforeCommit) {
@@ -550,6 +577,7 @@ const make = Effect.gen(function* () {
             defaultModel: input.defaultModel,
             defaultReasoningLevel: input.defaultReasoningLevel,
             defaultProjectId: input.defaultProjectId,
+            skills: normalizedSkills,
             nowIso,
           }),
         ).pipe(
@@ -639,6 +667,7 @@ const make = Effect.gen(function* () {
     }
     const revisionId = (yield* random.uuidV4()).toLowerCase();
     const nowIso = DateTime.formatIso(yield* DateTime.now);
+    const skills = bot.skills !== undefined && bot.skills.length > 0 ? bot.skills : undefined;
     const revision: BotRevision = {
       revisionId,
       botId: bot.id,
@@ -646,9 +675,11 @@ const make = Effect.gen(function* () {
       icon: bot.icon,
       color: bot.color,
       instructions: bot.instructions,
+      ...(skills !== undefined ? { skills } : {}),
       formattedInstructions: formatBotThreadInstructions({
         botName: bot.name,
         instructions: bot.instructions,
+        ...(skills !== undefined ? { skills } : {}),
       }),
       createdAt: nowIso,
     };

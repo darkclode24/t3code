@@ -35,5 +35,9 @@ export function createBotEnvironmentAtoms<R, E>(
       label: "environment-command:bots:launch",
       tag: WS_METHODS.botsLaunch,
     }),
+    listSkills: createEnvironmentRpcCommand(runtime, {
+      label: "environment-command:bots:list-skills",
+      tag: WS_METHODS.botsListSkills,
+    }),
   };
 }

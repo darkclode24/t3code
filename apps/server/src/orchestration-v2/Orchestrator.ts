@@ -820,6 +820,7 @@ function hasTitleSetBeforeFirstMessage(
 ): boolean {
   if (thread.titleRenamed === true) return true;
   const title = thread.title.trim();
+  if (thread.bot !== undefined && title === thread.bot.name.trim()) return false;
   return (
     thread.forkedFrom === null &&
     thread.lineage.sideChat !== true &&

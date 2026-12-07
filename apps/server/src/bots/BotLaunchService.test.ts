@@ -191,6 +191,7 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("BotLaunchService
           expect(replayed.resumed).toBe(true);
           const launchCall = committed.get(replayed.threadId)!;
           expect(launchCall.reuseExistingThread).toBeUndefined();
+          expect(launchCall.titleRenamed).toBe(false);
           expect(launchCall.bot?.botId).toBe(PLUGIN_CREATOR_BOT_ID);
 
           const revision = yield* catalog.readRevision(launchCall.bot!.revisionId);

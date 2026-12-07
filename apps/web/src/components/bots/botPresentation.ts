@@ -1,3 +1,4 @@
+import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 import type {
   BotColor,
   BotIcon,
@@ -22,6 +23,8 @@ import {
   ZapIcon,
   type LucideIcon,
 } from "lucide-react";
+
+import { threadHasStarted } from "~/lib/chatThreadActions";
 
 export const BOT_ICON_COMPONENTS: Readonly<Record<BotIcon, LucideIcon>> = {
   bot: BotGlyphIcon,
@@ -148,8 +151,8 @@ export function resolveBotLaunchProjectId(options: {
   )?.id;
 }
 
-export function findExistingBotThread<
-  T extends {
+export function findReusableEmptyBotThread<
+  T extends Pick<EnvironmentThreadShell, "latestRun" | "itemCount" | "runtime"> & {
     readonly environmentId: EnvironmentId;
     readonly id: ThreadId;
     readonly bot?: { readonly botId: BotId } | null | undefined;
@@ -162,7 +165,8 @@ export function findExistingBotThread<
     if (
       thread.environmentId !== environmentId ||
       thread.bot?.botId !== botId ||
-      thread.archivedAt !== null
+      thread.archivedAt !== null ||
+      threadHasStarted(thread)
     ) {
       continue;
     }

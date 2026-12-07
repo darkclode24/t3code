@@ -5,6 +5,7 @@ import {
   PLUGIN_STATE_MAX_BYTES,
   pluginUtf8ByteLength,
   type EnvironmentId,
+  type PluginAssetId,
   type PluginPlacement,
   type PluginStateBlob,
   type PluginSummary,
@@ -12,6 +13,7 @@ import {
 import {
   composePluginDocument,
   parsePluginBridgeInbound,
+  type PluginBridgeAssetResponse,
   type PluginBridgeOutboundMessage,
   type PluginBridgeSetStateResponse,
 } from "@t3tools/shared/pluginSandbox";
@@ -19,13 +21,14 @@ import { T, useGT } from "gt-react";
 import { AlertCircleIcon, CopyIcon, RotateCcwIcon, WrenchIcon } from "lucide-react";
 import { Component, type ErrorInfo, type ReactNode, useEffect, useRef, useState } from "react";
 
+import { resolveAssetUrl } from "~/assets/assetUrls";
 import { useCopyToClipboard } from "~/hooks/useCopyToClipboard";
 import { useHtmlRenderTheme } from "~/hooks/useHtmlRenderTheme";
 import { useStableCallback } from "~/hooks/useStableCallback";
 import { m } from "~/i18n/messages";
 import { cn, randomUUID } from "~/lib/utils";
 import { pluginEnvironment } from "~/state/plugins";
-import { useEnvironmentQuery } from "~/state/query";
+import { usePreparedConnection } from "~/state/session";
 import { useAtomCommand } from "~/state/use-atom-command";
 import { attachMcpAppDocumentLink } from "../chat/mcpAppDocumentLink";
 import { Button } from "../ui/button";
@@ -146,6 +149,39 @@ function PluginErrorFallbackView(props: {
   );
 }
 
+function deriveAssetOriginPrefix(httpBaseUrl: string | null): string | undefined {
+  if (!httpBaseUrl) return undefined;
+  try {
+    const origin = new URL(httpBaseUrl).origin;
+    return origin !== "null" ? `${origin}/api/assets/` : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+async function uploadPluginAssetBytes(
+  uploadUrl: string,
+  mimeType: string,
+  data: ArrayBuffer,
+): Promise<{ readonly ok: true } | { readonly ok: false; readonly detail?: string }> {
+  try {
+    const response = await fetch(uploadUrl, {
+      method: "POST",
+      body: data,
+      headers: { "Content-Type": mimeType },
+    });
+    if (!response.ok) {
+      const detail = (await response.text().catch(() => "")).trim();
+      return detail.length > 0 ? { ok: false, detail } : { ok: false };
+    }
+    return { ok: true };
+  } catch (error) {
+    return error instanceof Error && error.message.length > 0
+      ? { ok: false, detail: error.message }
+      : { ok: false };
+  }
+}
+
 interface MountedDocumentSnapshot {
   readonly key: string;
   readonly compiledDoc: string;
@@ -162,6 +198,7 @@ function buildMountedDocumentSnapshot(input: {
   readonly initialRevision: number;
   readonly placement: PluginPlacement;
   readonly theme: ReturnType<typeof useHtmlRenderTheme>;
+  readonly assetOriginPrefix?: string | undefined;
 }): MountedDocumentSnapshot {
   const proofNonce = randomUUID();
   const compiledDoc = composePluginDocument({
@@ -171,6 +208,7 @@ function buildMountedDocumentSnapshot(input: {
     stateRevision: input.initialRevision,
     placement: input.placement,
     theme: input.theme,
+    assetOriginPrefix: input.assetOriginPrefix,
   });
   return {
     key: input.key,
@@ -188,6 +226,7 @@ export function PluginSandboxFrame(props: {
   readonly placement: PluginPlacement;
   readonly className?: string | undefined;
   readonly heartbeatTimeoutMs?: number | undefined;
+  readonly onHostWheel?: ((deltaY: number, deltaMode: number) => void) | undefined;
 }) {
   const mountKey = `${props.environmentId}:${props.plugin.manifest.id}:${props.plugin.manifest.installationId}:${props.plugin.manifest.version}`;
   const reloadNonce = usePluginLayoutStore(
@@ -210,6 +249,7 @@ export function PluginSandboxFrame(props: {
         placement={props.placement}
         className={props.className}
         heartbeatTimeoutMs={props.heartbeatTimeoutMs}
+        onHostWheel={props.onHostWheel}
       />
     </PluginSandboxErrorBoundary>
   );
@@ -221,6 +261,7 @@ function PluginSandboxFrameInner(props: {
   readonly placement: PluginPlacement;
   readonly className?: string | undefined;
   readonly heartbeatTimeoutMs?: number | undefined;
+  readonly onHostWheel?: ((deltaY: number, deltaMode: number) => void) | undefined;
 }) {
   const gt = useGT();
   const theme = useHtmlRenderTheme();
@@ -232,34 +273,22 @@ function PluginSandboxFrameInner(props: {
   const canWriteState = useAtomValue(
     pluginEnvironment.setState.permissionAtom(props.environmentId),
   );
+  const preparedConnection = usePreparedConnection(props.environmentId);
+  const httpBaseUrl =
+    preparedConnection._tag === "Some" ? preparedConnection.value.httpBaseUrl : null;
   const setStateCmd = useAtomCommand(pluginEnvironment.setState, { reportFailure: false });
+  const readPluginCmd = useAtomCommand(pluginEnvironment.read, { reportFailure: false });
   const readStateCmd = useAtomCommand(pluginEnvironment.readState, { reportFailure: false });
   const reportErrorCmd = useAtomCommand(pluginEnvironment.reportError, { reportFailure: false });
-
-  const bundleQuery = useEnvironmentQuery(
-    pluginEnvironment.bundleQuery({
-      environmentId: props.environmentId,
-      input: { pluginId: props.plugin.manifest.id },
-    }),
-  );
-  const initialStateQuery = useEnvironmentQuery(
-    pluginEnvironment.stateQuery({
-      environmentId: props.environmentId,
-      input: { pluginId: props.plugin.manifest.id },
-    }),
-  );
-
-  const [mountedDoc, setMountedDoc] = useState<MountedDocumentSnapshot | null>(() => {
-    if (bundleQuery.data === null || initialStateQuery.data === null) return null;
-    return buildMountedDocumentSnapshot({
-      key: `${props.plugin.manifest.installationId}:${props.plugin.manifest.version}`,
-      html: bundleQuery.data.html,
-      initialState: initialStateQuery.data.state,
-      initialRevision: initialStateQuery.data.revision,
-      placement: props.placement,
-      theme,
-    });
+  const createAssetUploadUrlCmd = useAtomCommand(pluginEnvironment.createAssetUploadUrl, {
+    reportFailure: false,
   });
+  const getAssetUrlCmd = useAtomCommand(pluginEnvironment.getAssetUrl, { reportFailure: false });
+  const deleteAssetCmd = useAtomCommand(pluginEnvironment.deleteAsset, { reportFailure: false });
+
+  const [mountedDoc, setMountedDoc] = useState<MountedDocumentSnapshot | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [loadAttempt, setLoadAttempt] = useState(0);
   const [runtimeError, setRuntimeError] = useState<string | null>(null);
   const [unresponsive, setUnresponsive] = useState(false);
   const frameRef = useRef<HTMLIFrameElement | null>(null);
@@ -270,7 +299,7 @@ function PluginSandboxFrameInner(props: {
   const latestRevisionRef = useRef(0);
   const writeChainRef = useRef<Promise<void>>(Promise.resolve());
   const latestThemeRef = useRef(theme);
-  const sentThemeRef = useRef(mountedDoc?.initialTheme ?? theme);
+  const sentThemeRef = useRef(theme);
   const lastAliveAtRef = useRef(0);
   const heartbeatSeqRef = useRef(0);
 
@@ -283,27 +312,58 @@ function PluginSandboxFrameInner(props: {
     },
   });
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- freezes the first loaded bundle+state into one immutable srcDoc snapshot without mutating state during render
+  // Reads placement at resolve time so a placement change never rebuilds a live frame.
+  const freezeMountedDocument = useStableCallback(
+    (html: string, initialState: PluginStateBlob, initialRevision: number) => {
+      const nextSnapshot = buildMountedDocumentSnapshot({
+        key: `${props.plugin.manifest.installationId}:${props.plugin.manifest.version}`,
+        html,
+        initialState,
+        initialRevision,
+        placement: props.placement,
+        theme: latestThemeRef.current,
+        assetOriginPrefix: deriveAssetOriginPrefix(httpBaseUrl),
+      });
+      sentThemeRef.current = nextSnapshot.initialTheme;
+      setMountedDoc(nextSnapshot);
+    },
+  );
+  const noteLoadFailure = useStableCallback((failure: unknown) => {
+    setLoadError(thrownErrorMessage(failure, m) ?? gt`Plugin frame failed to render.`);
+  });
+
+  // Environment, plugin id, and version are in the mount key, so a change remounts and refetches.
+  const fetchPluginDocument = useStableCallback((_attempt: number) => {
+    const request = {
+      environmentId: props.environmentId,
+      input: { pluginId: props.plugin.manifest.id },
+    };
+    return Promise.all([readPluginCmd(request), readStateCmd(request)]);
+  });
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- fetches fresh plugin bundle and state on mount, version change, or manual reload
   useEffect(() => {
-    if (mountedDoc !== null || bundleQuery.data === null || initialStateQuery.data === null) return;
-    const nextSnapshot = buildMountedDocumentSnapshot({
-      key: `${props.plugin.manifest.installationId}:${props.plugin.manifest.version}`,
-      html: bundleQuery.data.html,
-      initialState: initialStateQuery.data.state,
-      initialRevision: initialStateQuery.data.revision,
-      placement: props.placement,
-      theme: latestThemeRef.current,
+    let cancelled = false;
+    void fetchPluginDocument(loadAttempt).then(([bundleResult, stateResult]) => {
+      if (cancelled) return;
+      if (bundleResult._tag === "Failure") {
+        noteLoadFailure(squashAtomCommandFailure(bundleResult));
+        return;
+      }
+      if (stateResult._tag === "Failure") {
+        noteLoadFailure(squashAtomCommandFailure(stateResult));
+        return;
+      }
+      freezeMountedDocument(
+        bundleResult.value.html,
+        stateResult.value.state,
+        stateResult.value.revision,
+      );
     });
-    sentThemeRef.current = nextSnapshot.initialTheme;
-    setMountedDoc(nextSnapshot);
-  }, [
-    bundleQuery.data,
-    initialStateQuery.data,
-    mountedDoc,
-    props.placement,
-    props.plugin.manifest.installationId,
-    props.plugin.manifest.version,
-  ]);
+    return () => {
+      cancelled = true;
+    };
+  }, [fetchPluginDocument, freezeMountedDocument, loadAttempt, noteLoadFailure]);
 
   const postToIframe = useStableCallback((message: PluginBridgeOutboundMessage) => {
     if (!bridgeReadyRef.current || linkRef.current === null) return;
@@ -387,6 +447,146 @@ function PluginSandboxFrameInner(props: {
     },
   );
 
+  const handleSaveAssetRequest = useStableCallback(
+    (id: string, mimeType: string, data: ArrayBuffer, name?: string) => {
+      void (async () => {
+        if (disposedRef.current) return;
+        let result: PluginBridgeAssetResponse;
+        if (!canWriteState) {
+          result = { ok: false, error: gt`Write permission is required to save plugin assets.` };
+        } else if (httpBaseUrl === null) {
+          result = { ok: false, error: gt`Environment connection is not ready.` };
+        } else {
+          const baseUrl = httpBaseUrl;
+          const signed = await createAssetUploadUrlCmd({
+            environmentId: props.environmentId,
+            input: {
+              pluginId: props.plugin.manifest.id,
+              installationId: props.plugin.manifest.installationId,
+              mimeType,
+              sizeBytes: data.byteLength,
+              ...(name !== undefined ? { name } : {}),
+            },
+          });
+          if (disposedRef.current) return;
+          if (signed._tag === "Failure") {
+            const failure = squashAtomCommandFailure(signed);
+            result = {
+              ok: false,
+              error: thrownErrorMessage(failure, m) ?? gt`Failed to prepare asset upload.`,
+            };
+          } else {
+            const uploadUrl = resolveAssetUrl(baseUrl, signed.value.uploadRelativeUrl);
+            const readUrl = resolveAssetUrl(baseUrl, signed.value.readRelativeUrl);
+            if (uploadUrl === null || readUrl === null) {
+              result = { ok: false, error: gt`Environment connection is not ready.` };
+            } else {
+              const uploaded = await uploadPluginAssetBytes(uploadUrl, signed.value.mimeType, data);
+              if (disposedRef.current) return;
+              if (!uploaded.ok) {
+                result = {
+                  ok: false,
+                  error: uploaded.detail ?? gt`Failed to prepare asset upload.`,
+                };
+              } else {
+                result = {
+                  ok: true,
+                  assetId: signed.value.assetId,
+                  url: readUrl,
+                  mimeType: signed.value.mimeType,
+                  sizeBytes: signed.value.sizeBytes,
+                };
+              }
+            }
+          }
+        }
+        if (!disposedRef.current) {
+          postToIframe({ t3Plugin: 1, type: "assetResult", id, result });
+        }
+      })();
+    },
+  );
+
+  const handleGetAssetUrlRequest = useStableCallback((id: string, assetId: string) => {
+    void (async () => {
+      if (disposedRef.current) return;
+      let result: PluginBridgeAssetResponse;
+      if (httpBaseUrl === null) {
+        result = { ok: false, error: gt`Environment connection is not ready.` };
+      } else {
+        const baseUrl = httpBaseUrl;
+        const response = await getAssetUrlCmd({
+          environmentId: props.environmentId,
+          input: {
+            pluginId: props.plugin.manifest.id,
+            installationId: props.plugin.manifest.installationId,
+            assetId: assetId as PluginAssetId,
+          },
+        });
+        if (disposedRef.current) return;
+        if (response._tag === "Failure") {
+          const failure = squashAtomCommandFailure(response);
+          result = {
+            ok: false,
+            error: thrownErrorMessage(failure, m) ?? gt`Failed to load plugin asset.`,
+          };
+        } else {
+          const readUrl = resolveAssetUrl(baseUrl, response.value.relativeUrl);
+          if (readUrl === null) {
+            result = { ok: false, error: gt`Environment connection is not ready.` };
+          } else {
+            result = {
+              ok: true,
+              assetId: response.value.assetId,
+              url: readUrl,
+              mimeType: response.value.mimeType,
+              sizeBytes: response.value.sizeBytes,
+            };
+          }
+        }
+      }
+      if (!disposedRef.current) {
+        postToIframe({ t3Plugin: 1, type: "assetResult", id, result });
+      }
+    })();
+  });
+
+  const handleDeleteAssetRequest = useStableCallback((id: string, assetId: string) => {
+    void (async () => {
+      if (disposedRef.current) return;
+      let result: PluginBridgeAssetResponse;
+      if (!canWriteState) {
+        result = { ok: false, error: gt`Write permission is required to delete plugin assets.` };
+      } else {
+        const response = await deleteAssetCmd({
+          environmentId: props.environmentId,
+          input: {
+            pluginId: props.plugin.manifest.id,
+            installationId: props.plugin.manifest.installationId,
+            assetId: assetId as PluginAssetId,
+          },
+        });
+        if (disposedRef.current) return;
+        if (response._tag === "Failure") {
+          const failure = squashAtomCommandFailure(response);
+          result = {
+            ok: false,
+            error: thrownErrorMessage(failure, m) ?? gt`Failed to delete plugin asset.`,
+          };
+        } else {
+          result = { ok: true, deleted: response.value.deleted };
+        }
+      }
+      if (!disposedRef.current) {
+        postToIframe({ t3Plugin: 1, type: "assetResult", id, result });
+      }
+    })();
+  });
+
+  const handleHostWheel = useStableCallback((deltaY: number, deltaMode: number) => {
+    props.onHostWheel?.(deltaY, deltaMode);
+  });
+
   const attachFrame = useStableCallback((frame: HTMLIFrameElement) => {
     if (mountedDoc === null) return;
     frameRef.current = frame;
@@ -456,6 +656,18 @@ function PluginSandboxFrameInner(props: {
                 cancelable: true,
               }),
             );
+            return;
+          case "wheel":
+            handleHostWheel(message.deltaY, message.deltaMode);
+            return;
+          case "saveAsset":
+            handleSaveAssetRequest(message.id, message.mimeType, message.data, message.name);
+            return;
+          case "getAssetUrl":
+            handleGetAssetUrlRequest(message.id, message.assetId);
+            return;
+          case "deleteAsset":
+            handleDeleteAssetRequest(message.id, message.assetId);
             return;
         }
       },
@@ -580,7 +792,7 @@ function PluginSandboxFrameInner(props: {
     readStateCmd,
   ]);
 
-  if (bundleQuery.error !== null || initialStateQuery.error !== null) {
+  if (loadError !== null) {
     return (
       <div
         className={cn(
@@ -589,16 +801,14 @@ function PluginSandboxFrameInner(props: {
         )}
       >
         <AlertCircleIcon className="size-4 text-destructive" />
-        <p className="max-w-full break-words text-foreground">
-          {bundleQuery.error ?? initialStateQuery.error}
-        </p>
+        <p className="max-w-full break-words text-foreground">{loadError}</p>
         <div className="flex items-center gap-1.5">
           <Button
             size="xs"
             variant="outline"
             onClick={() => {
-              bundleQuery.refresh();
-              initialStateQuery.refresh();
+              setLoadError(null);
+              setLoadAttempt((attempt) => attempt + 1);
             }}
           >
             <RotateCcwIcon className="size-3" />

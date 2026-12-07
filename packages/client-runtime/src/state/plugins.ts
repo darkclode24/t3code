@@ -48,5 +48,17 @@ export function createPluginEnvironmentAtoms<R, E>(
       label: "environment-command:plugins:report-error",
       tag: WS_METHODS.pluginsReportError,
     }),
+    createAssetUploadUrl: createEnvironmentRpcCommand(runtime, {
+      label: "environment-command:plugins:create-asset-upload-url",
+      tag: WS_METHODS.pluginsCreateAssetUploadUrl,
+    }),
+    getAssetUrl: createEnvironmentRpcCommand(runtime, {
+      label: "environment-command:plugins:get-asset-url",
+      tag: WS_METHODS.pluginsGetAssetUrl,
+    }),
+    deleteAsset: createEnvironmentRpcCommand(runtime, {
+      label: "environment-command:plugins:delete-asset",
+      tag: WS_METHODS.pluginsDeleteAsset,
+    }),
   };
 }
